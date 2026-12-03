@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from sgp4 import omm
 from sgp4.api import Satrec
-from skyfield.api import load
+from skyfield.api import load, wgs84
 from skyfield.sgp4lib import EarthSatellite
 from skyfield.toposlib import itrs
 
@@ -86,11 +86,17 @@ def _skyfield_times(times_s: np.ndarray):
 
 
 def _skyfield_off_nadir(fleet_sat, target_ecef, times_s):
+    """Off-nadir angle in degrees from skyfield vectors, computed here by hand."""
     rec = Satrec()
     omm.initialize(rec, fleet_sat.omm)
     ts, t = _skyfield_times(times_s)
-    pos = EarthSatellite.from_satrec(rec, ts).at(t).frame_xyz(itrs).km.T
-    return geometry.off_nadir_deg(pos, target_ecef)
+    sat = EarthSatellite.from_satrec(rec, ts).at(t).frame_xyz(itrs).km.T
+    look = target_ecef - sat
+    cos = np.sum(-sat * look, axis=1) / (np.linalg.norm(sat, axis=1) * np.linalg.norm(look, axis=1))
+    angle = np.degrees(np.arccos(np.clip(cos, -1.0, 1.0)))
+    # A target behind the Earth also lies near the nadir: require it above its horizon.
+    visible = np.sum(-look * target_ecef, axis=1) > 0.0
+    return np.where(visible, angle, np.inf)
 
 
 def _runs(mask: np.ndarray) -> list[tuple[int, int]]:
@@ -105,7 +111,7 @@ def test_window_edges_match_skyfield(one_sat, eph_one, anchor):
     _opps, diag = access.order_access(_order(target, start, end), one_sat, eph_one, (start, end))
 
     # Reference: skyfield positions at 10 s to find passes, then 1 s around each edge.
-    tgt = geometry.geodetic_to_ecef(target.lat_deg, target.lon_deg)
+    tgt = wgs84.latlon(target.lat_deg, target.lon_deg).itrs_xyz.km
     sat = one_sat.sats[0]
     coarse_t = np.arange(start, end + 0.5, 10.0)
     coarse_in = _skyfield_off_nadir(sat, tgt, coarse_t) <= 30.0
@@ -113,8 +119,10 @@ def test_window_edges_match_skyfield(one_sat, eph_one, anchor):
     for a, b in _runs(coarse_in):
         fine_t = np.arange(max(start, coarse_t[a] - 10.0), min(end, coarse_t[b] + 10.0) + 0.5)
         fine_in = _skyfield_off_nadir(sat, tgt, fine_t) <= 30.0
-        idx = np.flatnonzero(fine_in)
-        ref.append((fine_t[idx[0]], fine_t[idx[-1]]))
+        for i, j in _runs(fine_in):
+            # Only stretches that can hold a collection count as passes.
+            if fine_t[j] - fine_t[i] >= COLLECTION_S:
+                ref.append((fine_t[i], fine_t[j]))
 
     assert len(ref) >= 1
     assert len(diag.passes) == len(ref)
@@ -344,3 +352,37 @@ def test_short_near_nadir_pass_between_coarse_samples_is_found(fleet, anchor):
     _opps, diag = access.order_access(order, low, eph, (anchor, anchor + 3600.0))
     assert diag.geometric_passes == 1
     assert diag.passes[0].start_s <= t <= diag.passes[0].end_s
+
+
+def test_fractional_window_keeps_passes_and_opportunities_inside(one_sat, eph_one):
+    target, t = _overhead(eph_one, 0, want_daylight=True)
+    _o, full = access.order_access(
+        _order(target, t - 900.0, t + 900.0), one_sat, eph_one, (t - 900.0, t + 900.0)
+    )
+    p = full.passes[0]
+    # Fractional edges, with the end inside the pass, so the 1 s grid does not land on it.
+    for lo_frac, hi_frac in ((0.3, 0.7), (0.7, 0.3), (0.5, 0.5), (0.9, 0.1)):
+        w0 = t - 900.0 - lo_frac
+        w1 = p.end_s - 30.0 - hi_frac
+        opps, diag = access.order_access(_order(target, w0, w1), one_sat, eph_one, (w0, w1))
+        assert diag.passes
+        for rec in diag.passes:
+            assert w0 <= rec.start_s and rec.end_s <= w1
+        for o in opps:
+            assert w0 <= o.start_s and o.end_s <= w1
+
+
+def test_ephemeris_must_match_fleet(fleet, eph_one, anchor):
+    with pytest.raises(ValueError):
+        access.order_access(
+            _order(Target(40.0, 0.0), anchor, anchor + DAY), fleet, eph_one, (anchor, anchor + DAY)
+        )
+
+
+def test_as_of_keeps_orders_known_only_to_diagnostics(one_sat, eph_one, anchor):
+    _opps, diag = access.order_access(
+        _order(Target(40.0, 0.0), anchor, anchor + DAY), one_sat, eph_one, (anchor, anchor + DAY)
+    )
+    w_opps, w_diags = access.as_of({}, {"ORD-1": diag}, anchor, anchor + DAY, {})
+    assert w_opps == {"ORD-1": []}
+    assert set(w_diags) == {"ORD-1"}

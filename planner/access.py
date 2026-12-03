@@ -78,6 +78,10 @@ def order_access(
     most MAX_CANDIDATES_PER_PASS per pass); a pass is daylight iff it has at least one.
     rev comes from the coarse ephemeris sample at or before each start.
     """
+    if eph.ecef_km.shape[0] != len(fleet.sats):
+        raise ValueError(
+            f"ephemeris has {eph.ecef_km.shape[0]} satellites, fleet has {len(fleet.sats)}"
+        )
     times = eph.times_s
     t0 = max(order.window_start_s, horizon[0], float(times[0]))
     t1 = min(order.window_end_s, horizon[1], float(times[-1]))
@@ -116,7 +120,9 @@ def order_access(
             elif ra <= rb:
                 spans.append([ra, rb])
         for ra, rb in spans:
-            grid_t = np.arange(ra, rb + REFINE_STEP_S / 2.0, REFINE_STEP_S)
+            # Never past rb: rb is clipped to the window, horizon and ephemeris end.
+            count = int(np.floor((rb - ra) / REFINE_STEP_S + 1e-9)) + 1
+            grid_t = ra + REFINE_STEP_S * np.arange(count)
             ecef = orbits.propagate_one(sat, grid_t, rec)
             off = geometry.off_nadir_deg(ecef, target)
             for first, last in _runs(off <= limit):
@@ -211,6 +217,7 @@ def as_of(
 
     out_diags: dict[str, AccessDiagnostics] = {}
     for order_id, d in diags.items():
+        out_opps.setdefault(order_id, [])
         kept = held.get(order_id)
         passes = []
         for p in d.passes:
