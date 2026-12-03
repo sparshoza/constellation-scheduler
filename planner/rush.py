@@ -8,23 +8,23 @@ now + FROZEN_WINDOW_S (frozen work cannot be displaced) and end inside the looka
 is centred on its cluster and clipped to that range.
 
 Tier one: up to 6 candidates (top 3 regions, each with its densest and second-densest
-cluster, the second never overlapping the first), each confirmed with a dry run; the first
-whose verdict is YES_WITH_MOVES wins. Tier two, when none of those displaces work: up to 6
-candidates aimed at single scheduled collections (that order's target, a window of
-RUSH_TARGETED_PAD_S on each side of the collection). Every eligible collection is scanned in
-rank order with a cheap check first: a candidate goes to a dry run only if it has at least one
-opportunity and every one of them is taken in the current plan, so it needs a taken slot. The
-first YES_WITH_MOVES wins. Then the first YES, then the top candidate unconfirmed (logged). At
-most 12 dry runs per call. Priority 5 is worth 20 scaled points against a move penalty of 1,
+cluster, the second never overlapping the first). Tier two: one candidate per eligible
+scheduled collection (that order's target, a window of RUSH_TARGETED_PAD_S on each side of the
+collection). Every candidate first gets a cheap check against the current plan: one with a free
+opportunity would simply take it, one with no opportunity would be rejected, and only one whose
+every opportunity is taken is confirmed with a dry run (at most 6 per tier, so at most 12 solves
+per call). The first YES_WITH_MOVES wins. Otherwise the first candidate with a free slot (tier
+one first, taken from the cheap check without a solve), else the top candidate unconfirmed
+(logged). Priority 5 is worth 20 scaled points against a move penalty of 1,
 so a candidate that needs a taken slot displaces work by construction.
 """
 
 from __future__ import annotations
 
-import itertools
 import logging
 import math
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from typing import Literal
 
 from planner import access, dryrun, pipeline
 from planner.conflicts import Placement
@@ -53,6 +53,7 @@ log = logging.getLogger(__name__)
 CLUSTER_S = 2 * 3600.0
 RUSH_PRIORITY = 5
 TOP_REGIONS = 3
+REGION_CONFIRMS = 6
 TARGETED_CANDIDATES = 6
 
 
@@ -170,6 +171,8 @@ def pick_rush_order(
         log.warning("rush order: no scheduled collections to aim at; using %s", ranked[0].name)
         return make(ranked[0], lo, lo + CLUSTER_S)
 
+    classify = _classifier(items, states, opps, fleet, eph, now_s)
+
     def confirm(cand: OrderSpec) -> str:
         return dryrun.can_we_take(
             cand,
@@ -183,44 +186,50 @@ def pick_rush_order(
             time_limit_s=RUSH_CONFIRM_TIME_LIMIT_S,
         ).verdict
 
-    first_yes: OrderSpec | None = None
-    for cand in candidates:
-        verdict = confirm(cand)
-        if verdict == "YES_WITH_MOVES":
-            return cand
-        if verdict == "YES" and first_yes is None:
-            first_yes = cand
+    first_free: OrderSpec | None = None
+    for tier, cap in ((candidates, REGION_CONFIRMS), (targeted, TARGETED_CANDIDATES)):
+        confirmed = 0
+        for cand in tier:
+            kind = classify(cand)
+            if kind == "FREE":
+                first_free = first_free or cand
+                continue
+            if kind == "NONE":
+                continue
+            if confirmed >= cap:
+                break
+            confirmed += 1
+            verdict = confirm(cand)
+            if verdict == "YES_WITH_MOVES":
+                return cand
+            if verdict == "YES":
+                first_free = first_free or cand
 
-    blocked = _all_blocked(targeted, items, states, opps, fleet, eph, now_s)
-    for cand in itertools.islice(blocked, TARGETED_CANDIDATES):
-        verdict = confirm(cand)
-        if verdict == "YES_WITH_MOVES":
-            return cand
-        if verdict == "YES" and first_yes is None:
-            first_yes = cand
-
-    if first_yes is not None:
+    if first_free is not None:
         log.warning("rush order: no candidate displaces work; taking a free slot")
-        return first_yes
+        return first_free
     log.warning("rush order: no candidate confirmed; using the top one unconfirmed")
     return (candidates or targeted)[0]
 
 
-def _all_blocked(
-    cands: list[OrderSpec],
+Kind = Literal["BLOCKED", "FREE", "NONE"]
+
+
+def _classifier(
     items: list[Assignment],
     states: dict[str, OrderState],
     opps: dict[str, list[Opportunity]],
     fleet: Fleet,
     eph: Ephemeris,
     now_s: float,
-) -> Iterator[OrderSpec]:
-    """The candidates, in order and lazily, whose every opportunity is taken in the current plan.
+) -> Callable[[OrderSpec], Kind]:
+    """A cheap check of a candidate against the current plan, without a solve.
 
-    A candidate with a free opportunity would just take it (a dry run says YES), and one with no
-    opportunity is rejected, so neither is worth a solve. Opportunities are computed as the dry
-    run does (order_access on eph over [now, now + HORIZON_H]); the Placement holds the current
-    plan's collections of SCHEDULED or MOVED orders.
+    FREE: one of its opportunities can be placed as the plan stands, so a dry run would answer
+    YES. NONE: it has no opportunity (a dry run would answer NO). BLOCKED: every opportunity is
+    taken, so only a dry run can tell whether displacing work pays. Opportunities are computed as
+    the dry run does (order_access on eph over [now, now + HORIZON_H]); the Placement holds the
+    current plan's collections of SCHEDULED or MOVED orders.
     """
     known = {o.id: o for items_ in opps.values() for o in items_}
     placement = Placement()
@@ -230,11 +239,15 @@ def _all_blocked(
         if p is not None and state is not None and state.status in ("SCHEDULED", "MOVED"):
             placement.place(p)
     horizon = (now_s, pipeline.default_horizon_end(now_s))
-    for cand in cands:
+
+    def classify(cand: OrderSpec) -> Kind:
         c_opps, _diag = access.order_access(cand, fleet, eph, horizon)
         live = [o for o in c_opps if o.start_s >= now_s and o.end_s <= horizon[1]]
-        if live and not any(placement.can_place(o) for o in live):
-            yield cand
+        if not live:
+            return "NONE"
+        return "FREE" if any(placement.can_place(o) for o in live) else "BLOCKED"
+
+    return classify
 
 
 def _targeted(
@@ -252,7 +265,7 @@ def _targeted(
     Eligible: collections of SCHEDULED or MOVED orders below priority 5, not frozen (start at or
     after lo), whole collection inside [lo, hi], off-nadir within the rush order's limit. Ranked
     by region (busiest first, open area last), then lowest order value, earliest start, order id.
-    Every eligible collection is returned; the caller prefilters and confirms at most
+    Every eligible collection is returned; the caller checks them cheaply and confirms at most
     TARGETED_CANDIDATES.
     """
     rank = {r.name: k for k, r in enumerate(ranked)}

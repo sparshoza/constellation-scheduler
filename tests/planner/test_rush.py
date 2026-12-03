@@ -134,8 +134,8 @@ def test_rush_without_assignments_still_returns_an_order(caplog):
 
 
 def test_targeted_tier_displaces_when_region_windows_only_find_free_slots(monkeypatch):
-    # At 03:00 every region-cluster candidate has a free slot (dry run YES); the targeted tier
-    # aims at one scheduled collection and displaces it.
+    # At 03:00 every region-cluster candidate has a free slot (it would get YES); the targeted
+    # tier aims at one scheduled collection and displaces it.
     now = preset.ANCHOR_S + 3 * HOUR
     planned = _planned(now)
     orders, _states, _opps, _diags, out = planned
@@ -154,7 +154,9 @@ def test_targeted_tier_displaces_when_region_windows_only_find_free_slots(monkey
     picked = [v for c, v in seen if c == order]
     assert picked and picked[-1] == "YES_WITH_MOVES"
     earlier = [v for c, v in seen[: seen.index((order, picked[-1]))]]
-    assert earlier and "YES_WITH_MOVES" not in earlier and "YES" in earlier
+    assert "YES_WITH_MOVES" not in earlier
+    centres = {Target(r.lat_deg, r.lon_deg) for r in REGIONS}
+    assert order.target not in centres
     by_id = {o.id: o for o in orders}
     hit = [
         a
@@ -194,6 +196,41 @@ def test_targeted_tier_skips_collections_with_a_free_neighbour_slot(monkeypatch)
     targeted = [c for c, _v in seen if c.target not in centres]
     assert targeted and all(v != "YES" for c, v in seen if c in targeted)
     print(f"pick_rush_order at 00:00: {elapsed:.1f} s, {len(seen)} dry runs")
+
+
+def test_only_fully_blocked_candidates_are_dry_run(monkeypatch):
+    # Region-cluster candidates with a free slot are skipped without a solve: at 00:00 every
+    # one of them has a free slot, so every dry run is of a candidate whose slots are all taken.
+    now = preset.ANCHOR_S
+    planned = _planned(now)
+    seen = []
+    real = rush.dryrun.can_we_take
+
+    def spy(cand, *args, **kwargs):
+        answer = real(cand, *args, **kwargs)
+        seen.append(answer.verdict)
+        return answer
+
+    monkeypatch.setattr(rush.dryrun, "can_we_take", spy)
+    _pick(now, planned)
+    assert seen and "YES" not in seen
+    assert len(seen) <= 12
+
+
+def test_free_candidate_is_taken_without_a_solve_when_nothing_displaces(monkeypatch):
+    # If no dry run displaces work, the first candidate with a free slot is returned.
+    now = preset.ANCHOR_S
+    planned = _planned(now)
+    real = rush.dryrun.can_we_take
+
+    def never_moves(cand, *args, **kwargs):
+        answer = real(cand, *args, **kwargs)
+        return replace(answer, verdict="NO")
+
+    monkeypatch.setattr(rush.dryrun, "can_we_take", never_moves)
+    order = _pick(now, planned)
+    centres = {Target(r.lat_deg, r.lon_deg) for r in REGIONS}
+    assert order.target in centres  # tier one comes first among free candidates
 
 
 @pytest.mark.slow
