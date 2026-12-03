@@ -1,0 +1,42 @@
+[project]
+name = "constellation-scheduler"
+version = "0.1.0"
+description = "Schedules synthetic satellite tasking orders on real public orbits with CP-SAT."
+requires-python = ">=3.12,<3.13"
+license = { text = "MIT" }
+dependencies = [
+    "django>=6.0",
+    "dj-database-url>=2.3",
+    "psycopg[binary]>=3.2",
+    "ortools>=9.11",
+    "numpy>=2.0",
+    "sgp4>=2.23",
+    "pyyaml>=6.0",
+    "whitenoise>=6.7",
+    "python-dotenv>=1.2.4",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-django>=4.9",
+    "hypothesis>=6.100",
+    "skyfield>=1.49",
+    "ruff>=0.8",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "backend.settings"
+pythonpath = ["."]
+testpaths = ["tests"]
+markers = ["slow: long-running tests (deselect with -m 'not slow')"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]

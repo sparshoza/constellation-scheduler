@@ -1,0 +1,14 @@
+{
+  "buildCommand": "cd web && npm ci && npm run build",
+  "outputDirectory": "web/dist",
+  "functions": {
+    "api/index.py": {
+      "excludeFiles": "{tests/**,web/**,bench/**,docs/**}"
+    }
+  },
+  "rewrites": [
+    { "source": "/graphql", "destination": "/api/index" },
+    { "source": "/api/(.*)", "destination": "/api/index" }
+  ],
+  "crons": [{ "path": "/api/cron/daily", "schedule": "0 1 * * *" }]
+}
