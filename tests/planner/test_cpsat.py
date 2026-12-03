@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import math
 import random
+from unittest import mock
 
 import pytest
 from hypothesis import HealthCheck, given, settings
+from ortools.sat.python import cp_model
 
 from planner.conflicts import Placement, validate
-from planner.model import Opportunity, OrderSpec, SolveInput, Target
+from planner.model import Assignment, Opportunity, OrderSpec, SolveInput, SolveResult, Target
 from planner.params import COLLECTION_S, MOVE_PENALTY, VALUE_SCALE
 from planner.solve_cpsat import resolve_workers, solve_cpsat
 from planner.solve_greedy import solve_greedy
@@ -50,6 +52,16 @@ def inp(orders, opps, previous=None, frozen=None) -> SolveInput:
     return SolveInput(orders, by_order, previous or {}, frozen or set(), T0)
 
 
+def solver_finds_nothing():
+    """Make CP-SAT report UNKNOWN, as it does when the time limit ends before any solution."""
+    return mock.patch.object(cp_model.CpSolver, "Solve", lambda self, *a, **k: cp_model.UNKNOWN)
+
+
+def assert_bound_matches_if_optimal(res):
+    if res.status == "OPTIMAL":
+        assert res.best_bound == pytest.approx(res.objective)
+
+
 @settings(HYPOTHESIS, max_examples=100)
 @given(solve_inputs())
 def test_beats_or_matches_greedy(i):
@@ -59,6 +71,7 @@ def test_beats_or_matches_greedy(i):
     assert validate(res, i) == []
     assert res.value >= greedy.value
     assert res.solver == "CPSAT" and res.status in ("OPTIMAL", "FEASIBLE")
+    assert_bound_matches_if_optimal(res)
 
 
 def test_optimal_on_known_instance():
@@ -103,6 +116,7 @@ def test_moves_when_worth_it():
     assert res.assignments["OLD"].opportunity_id == "OLD-1"
     assert res.value == 11
     assert res.objective == VALUE_SCALE * 11 - MOVE_PENALTY
+    assert res.best_bound == pytest.approx(res.objective)
     assert validate(res, i) == []
 
 
@@ -112,7 +126,9 @@ def test_stays_when_move_gains_nothing():
     opps = [opp("OLD", 600.0, k=0), opp("OLD", 0.0, k=1)]
     res = solve_cpsat(inp(orders, opps, previous={"OLD": "OLD-0"}), workers=1)
     assert res.assignments["OLD"].opportunity_id == "OLD-0"
+    assert res.status == "OPTIMAL"
     assert res.objective == VALUE_SCALE * 1
+    assert res.best_bound == pytest.approx(res.objective)
 
 
 def test_previous_opportunity_gone_counts_as_moved():
@@ -140,6 +156,7 @@ def test_frozen_never_moves_random(i):
     for oid in i.frozen:
         assert res.assignments[oid].opportunity_id == i.previous[oid]
     assert validate(res, i) == []
+    assert_bound_matches_if_optimal(res)
 
 
 def test_frozen_missing_opportunity_raises():
@@ -180,7 +197,9 @@ def _big_instance(n_orders: int = 300, seed: int = 11) -> SolveInput:
     return SolveInput(orders, opps, {}, set(), T0)
 
 
-def test_fill_pass_leaves_no_free_slot():
+def test_fill_pass_leaves_no_free_slot_under_tiny_limit():
+    # With a 1 ms limit CP-SAT may return a solution or nothing; nothing goes through the
+    # fallback. Either way the result must be valid and leave no order out that still fits.
     i = _big_instance()
     res = solve_cpsat(i, time_limit_s=0.001, workers=1)
     assert validate(res, i) == []
@@ -225,19 +244,20 @@ def test_resolve_workers(monkeypatch):
 
 
 def test_unknown_falls_back_to_hint_then_fills(monkeypatch):
-    # Force the no-solution path (tiny limit) with an empty greedy hint: the fill pass alone must
-    # then place every order that still fits, and the bound must not be a bogus number.
+    # No solver solution and an empty greedy hint: the fill pass alone must place every order
+    # that still fits (with no previous slots it matches greedy), and no bound is reported.
     import planner.solve_cpsat as mod
 
     i = _big_instance()
     empty = solve_greedy(SolveInput(i.orders, {}, {}, set(), i.now_s))
     assert empty.assignments == {}
     monkeypatch.setattr(mod, "solve_greedy", lambda _inp: empty)
-    res = mod.solve_cpsat(i, time_limit_s=0.0, workers=1)
+    with solver_finds_nothing():
+        res = mod.solve_cpsat(i, workers=1)
     assert res.status == "FEASIBLE"
     assert validate(res, i) == []
     assert res.value == solve_greedy(i).value
-    assert res.best_bound is None or res.best_bound >= res.objective
+    assert res.best_bound is None
 
 
 def test_previous_order_not_in_input_counts_as_moved():
@@ -248,3 +268,72 @@ def test_previous_order_not_in_input_counts_as_moved():
     assert res.status == "OPTIMAL"
     assert res.objective == VALUE_SCALE * 2 - MOVE_PENALTY
     assert res.best_bound == pytest.approx(res.objective)
+
+
+def test_fallback_keeps_previous_slot_greedy_would_move():
+    # A was on A-1 (t=600). Greedy takes the earliest slot, A-0, which would be a move. When the
+    # solver finds nothing, the previous-first candidate keeps A on A-1 and wins on objective.
+    orders = [order("A", 3)]
+    opps = [opp("A", 0.0, k=0), opp("A", 600.0, k=1)]
+    i = inp(orders, opps, previous={"A": "A-1"})
+    assert solve_greedy(i).assignments["A"].opportunity_id == "A-0"
+    with solver_finds_nothing():
+        res = solve_cpsat(i, workers=1)
+    assert res.status == "FEASIBLE" and res.best_bound is None
+    assert res.assignments["A"].opportunity_id == "A-1"
+    assert res.objective == VALUE_SCALE * 4
+    assert validate(res, i) == []
+
+
+def test_fallback_takes_greedy_candidate_when_it_scores_higher_and_fill_keeps_previous(
+    monkeypatch,
+):
+    # One satellite, same line of sight. H (p5) at t=5 overlaps L-0 (t=0), L's previous slot.
+    # L also has L-1 (t=600). M (p2) was on M-1 (t=1800); M-0 (t=1200) is earlier and free.
+    # The hint holds only H, standing in for a partial time-limited solution.
+    # Candidate (a), hint + fill: H, then M keeps M-1 (previous first), L moves to L-1: 2*13-1.
+    # Candidate (b), previous first: L-0 and M-1, then H does not fit: 2*3. (a) wins.
+    import planner.solve_cpsat as mod
+
+    orders = [order("H", 5), order("L", 1), order("M", 2)]
+    opps = [
+        opp("H", 5.0),
+        opp("L", 0.0, k=0),
+        opp("L", 600.0, k=1),
+        opp("M", 1200.0, k=0),
+        opp("M", 1800.0, k=1),
+    ]
+    i = inp(orders, opps, previous={"L": "L-0", "M": "M-1"})
+    h = opps[0]
+    partial = SolveResult(
+        "GREEDY",
+        "FEASIBLE",
+        {"H": Assignment("H", h.id, h.sat_id, h.start_s, h.end_s, h.off_nadir_deg)},
+        10,
+        None,
+        None,
+        0.0,
+    )
+    monkeypatch.setattr(mod, "solve_greedy", lambda _inp: partial)
+    with solver_finds_nothing():
+        res = mod.solve_cpsat(i, workers=1)
+    assert {k: a.opportunity_id for k, a in res.assignments.items()} == {
+        "H": "H-0",
+        "L": "L-1",
+        "M": "M-1",
+    }
+    assert res.objective == VALUE_SCALE * 13 - MOVE_PENALTY
+    assert validate(res, i) == []
+
+
+@settings(HYPOTHESIS, max_examples=60)
+@given(solve_inputs())
+def test_fallback_never_worse_than_greedy(i):
+    greedy = solve_greedy(i)
+    with solver_finds_nothing():
+        res = solve_cpsat(i, workers=1)
+    assert validate(res, i) == []
+    assert res.status == "FEASIBLE" and res.best_bound is None
+    assert res.objective >= greedy.objective
+    for oid in i.frozen:
+        assert res.assignments[oid].opportunity_id == i.previous[oid]

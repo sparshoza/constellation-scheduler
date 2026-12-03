@@ -9,7 +9,7 @@ import time
 from ortools.sat.python import cp_model
 
 from planner.conflicts import Placement, conflict_pairs
-from planner.model import Assignment, Opportunity, SolveInput, SolveResult
+from planner.model import Assignment, Opportunity, OrderSpec, SolveInput, SolveResult
 from planner.params import LIVE_TIME_LIMIT_S, MAX_PER_REV, MOVE_PENALTY, SOLVER_SEED, VALUE_SCALE
 from planner.solve_greedy import solve_greedy
 
@@ -37,9 +37,96 @@ def _moves(inp: SolveInput, assignments: dict[str, Assignment]) -> int:
     )
 
 
+def _greedy_order(inp: SolveInput) -> list[OrderSpec]:
+    return sorted(inp.orders, key=lambda o: (-o.value, len(inp.opportunities.get(o.id, [])), o.id))
+
+
+def _own_previous(inp: SolveInput, order_id: str, known: dict[str, Opportunity]):
+    o = known.get(inp.previous.get(order_id, ""))
+    return o if o is not None and o.order_id == order_id else None
+
+
+def _seed(assignments: dict[str, Assignment], known: dict[str, Opportunity]) -> Placement:
+    placement = Placement()
+    for a in assignments.values():
+        placement.place(known[a.opportunity_id])
+    return placement
+
+
+def _fill(
+    inp: SolveInput,
+    assignments: dict[str, Assignment],
+    placement: Placement,
+    known: dict[str, Opportunity],
+) -> int:
+    """Place unassigned orders in greedy order: previous slot if free, else earliest free slot.
+
+    Trying the previous slot first keeps a time-limited result from reporting a move that a
+    free previous slot would have avoided. Returns the number of orders placed.
+    """
+    filled = 0
+    for order in _greedy_order(inp):
+        if order.id in assignments:
+            continue
+        prev = _own_previous(inp, order.id, known)
+        options = [prev] if prev is not None else []
+        options += sorted(inp.opportunities.get(order.id, []), key=lambda p: (p.start_s, p.id))
+        for o in options:
+            if placement.can_place(o):
+                placement.place(o)
+                assignments[order.id] = _assignment(o)
+                filled += 1
+                break
+    return filled
+
+
+def _objective(inp: SolveInput, by_id: dict[str, OrderSpec], assignments) -> int:
+    value = sum(by_id[oid].value for oid in assignments)
+    return VALUE_SCALE * value - MOVE_PENALTY * _moves(inp, assignments)
+
+
+def _fallback(
+    inp: SolveInput,
+    greedy: SolveResult,
+    by_id: dict[str, OrderSpec],
+    known: dict[str, Opportunity],
+) -> dict[str, Assignment]:
+    """Best of two schedules when the solver returns no solution.
+
+    (a) the greedy hint plus the fill pass, so the result never scores below greedy;
+    (b) frozen slots, then every other previous slot in greedy order while it still fits, then
+    the fill pass, so running out of time does not move orders whose slots are still free.
+    The higher objective wins; ties go to (b).
+    """
+    a = dict(greedy.assignments)
+    _fill(inp, a, _seed(a, known), known)
+
+    b: dict[str, Assignment] = {}
+    placement = Placement()
+    for oid in sorted(inp.frozen):
+        if oid in by_id:
+            o = known[inp.previous[oid]]
+            placement.place(o)
+            b[oid] = _assignment(o)
+    for order in _greedy_order(inp):
+        prev = _own_previous(inp, order.id, known)
+        if order.id not in b and prev is not None and placement.can_place(prev):
+            placement.place(prev)
+            b[order.id] = _assignment(prev)
+    _fill(inp, b, placement, known)
+
+    return a if _objective(inp, by_id, a) > _objective(inp, by_id, b) else b
+
+
 def solve_cpsat(
     inp: SolveInput, time_limit_s: float = LIVE_TIME_LIMIT_S, workers: int | None = None
 ) -> SolveResult:
+    """Schedule with CP-SAT, then fill any slot left free.
+
+    Determinism: with workers=1 and the fixed seed a solve is reproducible. Multi-worker solves
+    are not bit-reproducible when the time limit is reached, since workers race; use workers=1
+    where identical output matters (tests, benchmarks that compare runs).
+    """
     t0 = time.perf_counter()
     by_id = {o.id: o for o in inp.orders}
     # Greedy validates the frozen set (it raises if a frozen opportunity is missing) and its
@@ -52,6 +139,7 @@ def solve_cpsat(
     model = cp_model.CpModel()
     x = [model.NewBoolVar(f"x{k}") for k in range(len(opps))]
     index = {o.id: k for k, o in enumerate(opps)}
+    known = {o.id: o for o in opps}
 
     per_order: dict[str, list[int]] = {}
     per_rev: dict[tuple[str, int], list[int]] = {}
@@ -108,29 +196,14 @@ def solve_cpsat(
         chosen = [o for k, o in enumerate(opps) if solver.BooleanValue(x[k])]
         assignments = {o.order_id: _assignment(o) for o in chosen}
         status = "OPTIMAL" if code == cp_model.OPTIMAL else "FEASIBLE"
+        # Fill pass: a time-limited solution may leave an order out while a slot is free.
+        if _fill(inp, assignments, _seed(assignments, known), known):
+            status = "FEASIBLE"
     elif code == cp_model.UNKNOWN:
-        assignments = dict(greedy.assignments)
+        assignments = _fallback(inp, greedy, by_id, known)
         status = "FEASIBLE"
     else:
         raise RuntimeError(f"CP-SAT returned {solver.StatusName(code)}")
-
-    # Fill pass: in greedy order, place any unassigned order on its earliest free opportunity.
-    placement = Placement()
-    known = {o.id: o for o in opps}
-    for a in assignments.values():
-        placement.place(known[a.opportunity_id])
-    todo = [o for o in inp.orders if o.id not in assignments]
-    todo.sort(key=lambda o: (-o.value, len(inp.opportunities.get(o.id, [])), o.id))
-    filled = 0
-    for order in todo:
-        for o in sorted(inp.opportunities.get(order.id, []), key=lambda p: (p.start_s, p.id)):
-            if placement.can_place(o):
-                placement.place(o)
-                assignments[order.id] = _assignment(o)
-                filled += 1
-                break
-    if filled:
-        status = "FEASIBLE"
 
     value = sum(by_id[oid].value for oid in assignments)
     # Without a solution CP-SAT's bound is not meaningful (it can sit below the hint's objective).
@@ -140,7 +213,7 @@ def solve_cpsat(
         status=status,
         assignments=assignments,
         value=value,
-        objective=VALUE_SCALE * value - MOVE_PENALTY * _moves(inp, assignments),
+        objective=_objective(inp, by_id, assignments),
         best_bound=bound if math.isfinite(bound) else None,
         solve_ms=(time.perf_counter() - t0) * 1000.0,
     )
