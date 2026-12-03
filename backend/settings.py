@@ -22,6 +22,7 @@ CRON_SECRET = os.environ.get("CRON_SECRET", "")
 INSTALLED_APPS = [
     "django.contrib.contenttypes",
     "backend.fleet",
+    "backend.sandboxes",
 ]
 
 MIDDLEWARE = [

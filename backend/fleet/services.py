@@ -14,22 +14,28 @@ import yaml
 from django.db import transaction
 
 from backend.fleet.models import FetchAttempt, OrbitSnapshot
-from planner.orbits import load_fleet
+from planner.orbits import load_fleet, propagate
+from planner.params import COARSE_STEP_S, PRESET_SPAN_H
 
 if TYPE_CHECKING:
     from backend.fleet.celestrak import HttpGet
-    from planner.model import Fleet
+    from planner.model import Ephemeris, Fleet
 
 RefreshOutcome = Literal["fetched", "skipped_recent", "skipped_backoff", "failed"]
 
 MIN_INTERVAL = timedelta(hours=2)
 FIXTURE_DIR = Path(__file__).resolve().parents[2] / "fixtures" / "orbits"
 
+# Ephemerides are about 20 MB each, so only the few most recent are kept.
+MAX_CACHED_EPHEMERIDES = 2
+
 _fleet_cache: dict[int, Fleet] = {}
+_ephemeris_cache: dict[tuple[int, float], Ephemeris] = {}
 
 
 def clear_fleet_cache() -> None:
     _fleet_cache.clear()
+    _ephemeris_cache.clear()
 
 
 def _fleet_yaml() -> list[dict]:
@@ -73,12 +79,32 @@ def current_fleet() -> tuple[Fleet, OrbitSnapshot]:
     snapshot = OrbitSnapshot.objects.filter(is_good=True).order_by("-fetched_at", "-id").first()
     if snapshot is None:
         snapshot = ensure_fixture_snapshot()
+    return fleet_for_snapshot(snapshot), snapshot
+
+
+def fleet_for_snapshot(snapshot: OrbitSnapshot) -> Fleet:
+    """The fleet of one stored snapshot, parsed once per process."""
     fleet = _fleet_cache.get(snapshot.id)
     if fleet is None:
         label = f"CelesTrak GROUP=RESOURCE, epoch {snapshot.epoch_max:%Y-%m-%d %H:%M} UTC"
         fleet = _parse(snapshot.csv_text, label)
         _fleet_cache[snapshot.id] = fleet
-    return fleet, snapshot
+    return fleet
+
+
+def preset_ephemeris(snapshot: OrbitSnapshot, anchor_s: float) -> Ephemeris:
+    """The coarse ephemeris over one preset span [anchor, anchor + PRESET_SPAN_H], cached per
+    process by (snapshot id, anchor). Every solve, dry run, rush pick and capacity count for a
+    preset uses this one ephemeris, so revolution keys agree."""
+    key = (snapshot.id, float(anchor_s))
+    eph = _ephemeris_cache.get(key)
+    if eph is None:
+        fleet = fleet_for_snapshot(snapshot)
+        eph = propagate(fleet, anchor_s, anchor_s + PRESET_SPAN_H * 3600.0, COARSE_STEP_S)
+        while len(_ephemeris_cache) >= MAX_CACHED_EPHEMERIDES:
+            _ephemeris_cache.pop(next(iter(_ephemeris_cache)))
+        _ephemeris_cache[key] = eph
+    return eph
 
 
 def refresh_orbits(now: datetime, http_get: HttpGet | None = None) -> RefreshOutcome:

@@ -109,10 +109,17 @@ def cluster_windows(starts: list[float], lo: float, hi: float) -> list[tuple[flo
     return [(w0, w1), (v0, v1)]
 
 
+def next_order_id(ids: Iterable[str], prefix: str = "RUSH-", width: int = 0) -> str:
+    """<prefix><n> with n one above the highest number already used after prefix, so ids are
+    never reused. n is zero-padded to width digits."""
+    k = len(prefix)
+    numbers = [int(i[k:]) for i in ids if i.startswith(prefix) and i[k:].isdigit()]
+    return f"{prefix}{str(max(numbers, default=0) + 1).zfill(width)}"
+
+
 def _next_id(orders: Iterable[OrderSpec]) -> str:
     """RUSH-<n> with n one above the highest existing rush number, so ids are never reused."""
-    numbers = [int(o.id[5:]) for o in orders if o.id.startswith("RUSH-") and o.id[5:].isdigit()]
-    return f"RUSH-{max(numbers, default=0) + 1}"
+    return next_order_id(o.id for o in orders)
 
 
 def pick_rush_order(
@@ -315,4 +322,4 @@ def _targeted(
     return out
 
 
-__all__ = ["cluster_windows", "pick_rush_order", "region_of"]
+__all__ = ["cluster_windows", "next_order_id", "pick_rush_order", "region_of"]
