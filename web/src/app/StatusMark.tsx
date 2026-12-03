@@ -1,5 +1,5 @@
 import type { OrderStatus } from "@/gql/graphql";
-import { STATUS, STATUS_ORDER } from "./status";
+import { STATUS, STATUS_ORDER, statusLabel } from "./status";
 
 /** The status glyph alone, for the map, lists and legends. Decorative: pair it with the label. */
 export function StatusMark({ status, size = 12 }: { status: OrderStatus; size?: number }) {
@@ -27,5 +27,15 @@ export function StatusLegend() {
         </li>
       ))}
     </ul>
+  );
+}
+
+/** Glyph plus label for one order, as the table and the detail rail show it. */
+export function StatusTag({ status, reasonCode }: { status: OrderStatus; reasonCode: string | null | undefined }) {
+  return (
+    <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+      <StatusMark status={status} />
+      <span data-status-label>{statusLabel(status, reasonCode)}</span>
+    </span>
   );
 }

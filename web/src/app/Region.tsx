@@ -12,7 +12,7 @@ export function Region({
 }: {
   id: string;
   title: string;
-  note: string;
+  note?: string;
   aside?: ReactNode;
   className?: string;
   children?: ReactNode;
@@ -28,7 +28,7 @@ export function Region({
         </h2>
         {aside}
       </div>
-      <p className="text-muted">{note}</p>
+      {note && <p className="text-muted">{note}</p>}
       {children}
     </section>
   );

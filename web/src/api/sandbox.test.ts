@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ShellDocument } from "@/gql/graphql";
-import { GqlError, gqlRequest } from "./client";
+import { GqlError, gqlRequest, resetClientStateForTests } from "./client";
 import { SANDBOX_KEY, onSandboxRenewed, resetSandboxStateForTests } from "./sandbox";
 
 type Reply = { id?: string; created?: boolean; status?: number; body?: unknown };
@@ -24,6 +24,7 @@ function sentId(n: number): string | null {
 beforeEach(() => {
   localStorage.clear();
   resetSandboxStateForTests();
+  resetClientStateForTests();
   fetchMock.mockReset();
   vi.stubGlobal("fetch", fetchMock);
 });
@@ -83,6 +84,69 @@ describe("sandbox id", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(sentId(1)).toBe("sb-1");
+  });
+});
+
+describe("page-load gate", () => {
+  it("sends one request with an expired stored id, then reuses the fresh id", async () => {
+    localStorage.setItem(SANDBOX_KEY, "sb-old");
+    const renewed = vi.fn();
+    const stop = onSandboxRenewed(renewed);
+    let release: (r: Response) => void = () => {};
+    fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => (release = resolve)));
+    fetchMock.mockImplementation(async () => respond({ id: "sb-new" }));
+
+    const requests = [gqlRequest(ShellDocument), gqlRequest(ShellDocument), gqlRequest(ShellDocument)];
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(sentId(0)).toBe("sb-old");
+
+    release(respond({ id: "sb-new", created: true }));
+    await Promise.all(requests);
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(sentId(1)).toBe("sb-new");
+    expect(sentId(2)).toBe("sb-new");
+    expect(renewed).toHaveBeenCalledTimes(1);
+    expect(renewed).toHaveBeenCalledWith({ previousId: "sb-old", id: "sb-new" });
+    stop();
+  });
+
+  it("lets later requests go at once after the first one answered", async () => {
+    localStorage.setItem(SANDBOX_KEY, "sb-7");
+    fetchMock.mockResolvedValueOnce(respond({ id: "sb-7" }));
+    await gqlRequest(ShellDocument);
+
+    fetchMock.mockReturnValue(new Promise<Response>(() => {}));
+    void gqlRequest(ShellDocument);
+    void gqlRequest(ShellDocument);
+    await Promise.resolve();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("hands the gate to one waiting request when the first one fails to connect", async () => {
+    localStorage.setItem(SANDBOX_KEY, "sb-7");
+    let fail: (e: Error) => void = () => {};
+    let release: (r: Response) => void = () => {};
+    fetchMock.mockReturnValueOnce(new Promise<Response>((_, reject) => (fail = reject)));
+    fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => (release = resolve)));
+    fetchMock.mockImplementation(async () => respond({ id: "sb-7" }));
+
+    const first = gqlRequest(ShellDocument).catch((e: unknown) => e);
+    const second = gqlRequest(ShellDocument);
+    const third = gqlRequest(ShellDocument);
+    await Promise.resolve();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fail(new TypeError("Failed to fetch"));
+    expect(await first).toBeInstanceOf(TypeError);
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    release(respond({ id: "sb-7" }));
+    await Promise.all([second, third]);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 });
 

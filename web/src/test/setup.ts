@@ -1,1 +1,13 @@
 import "@testing-library/jest-dom/vitest";
+import { beforeEach } from "vitest";
+import { resetClientStateForTests } from "@/api/client";
+import { resetSandboxStateForTests } from "@/api/sandbox";
+import { resetSelectionForTests } from "@/state/selection";
+
+// Each test starts as a fresh page load: no stored id, no gate, no selection.
+beforeEach(() => {
+  localStorage.clear();
+  resetSandboxStateForTests();
+  resetClientStateForTests();
+  resetSelectionForTests();
+});

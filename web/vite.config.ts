@@ -20,5 +20,7 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: ["./src/test/setup.ts"],
+    // The Playwright smoke in e2e/ runs with `npm run e2e`, not with Vitest.
+    include: ["src/**/*.test.{ts,tsx}"],
   },
 });

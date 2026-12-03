@@ -26,8 +26,11 @@ export class GqlError extends Error {
   }
 }
 
-// With no stored id, the first request creates the sandbox. Requests made meanwhile wait for
-// it, so a cold page load makes one sandbox, not one per parallel query.
+// Page-load gate. The first request of a page load settles before any other is sent, whether or
+// not the browser holds a sandbox id. With no id it creates the sandbox; with an expired id it gets
+// the replacement. Either way the requests behind it then carry one good id, so parallel queries
+// on load make one sandbox, not one each. The gate opens once a response names a sandbox.
+let gateOpen = false;
 let firstRequest: Promise<unknown> | null = null;
 
 async function send<TResult>(query: string, variables: unknown): Promise<TResult> {
@@ -44,6 +47,7 @@ async function send<TResult>(query: string, variables: unknown): Promise<TResult
     body: JSON.stringify({ query, variables: variables ?? {} }),
   });
   rememberSandbox(response.headers, sentId);
+  if (response.headers.get(SANDBOX_HEADER)) gateOpen = true;
 
   if (!response.ok) {
     throw new GqlError(`The server answered ${response.status}.`, {
@@ -72,18 +76,26 @@ export async function gqlRequest<TResult, TVars>(
   vars?: TVars,
 ): Promise<TResult> {
   const query = print(doc);
-  if (currentSandboxId() === null) {
+  // A loop, not a single wait: if the first request fails before the server names a sandbox,
+  // exactly one waiting request takes its place as the new first one.
+  while (!gateOpen) {
     if (firstRequest) {
       await firstRequest.catch(() => undefined);
-    } else {
-      const pending = send<TResult>(query, vars);
-      firstRequest = pending;
-      try {
-        return await pending;
-      } finally {
-        firstRequest = null;
-      }
+      continue;
+    }
+    const pending = send<TResult>(query, vars);
+    firstRequest = pending;
+    try {
+      return await pending;
+    } finally {
+      firstRequest = null;
     }
   }
   return send<TResult>(query, vars);
+}
+
+/** Start the next test as a fresh page load. */
+export function resetClientStateForTests(): void {
+  gateOpen = false;
+  firstRequest = null;
 }

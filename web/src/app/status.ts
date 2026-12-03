@@ -12,3 +12,12 @@ export const STATUS: Record<
 };
 
 export const STATUS_ORDER: OrderStatus[] = ["SUBMITTED", "SCHEDULED", "MOVED", "REJECTED"];
+
+/**
+ * The label shown for an order. It follows the status, except that a rejected order whose reason is
+ * BUMPED (it held a slot and lost it to higher-priority work) reads "Bumped".
+ */
+export function statusLabel(status: OrderStatus, reasonCode: string | null | undefined): string {
+  if (status === "REJECTED" && reasonCode === "BUMPED") return "Bumped";
+  return STATUS[status].label;
+}

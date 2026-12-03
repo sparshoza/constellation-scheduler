@@ -74,5 +74,6 @@
   /* Motion: transform and opacity only */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --duration-press: 120ms;
-  --duration-move: 360ms;
+  --duration-toast: 200ms; /* the renewal toast's fade and 8px rise */
+  --duration-move: 300ms; /* moved timeline bars, once, ease-out */
 }
