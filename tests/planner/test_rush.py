@@ -170,6 +170,32 @@ def test_targeted_tier_displaces_when_region_windows_only_find_free_slots(monkey
     assert order.name.startswith("Rush order, ")
 
 
+def test_targeted_tier_skips_collections_with_a_free_neighbour_slot(monkeypatch):
+    # At 00:00 the first targeted collections (Rotterdam, Nairobi) each keep a free slot in the
+    # same pass, so a dry run would say YES. Only candidates whose every slot is taken are
+    # confirmed, and one of them displaces work.
+    now = preset.ANCHOR_S
+    planned = _planned(now)
+    seen = []
+    real = rush.dryrun.can_we_take
+
+    def spy(cand, *args, **kwargs):
+        answer = real(cand, *args, **kwargs)
+        seen.append((cand, answer.verdict))
+        return answer
+
+    monkeypatch.setattr(rush.dryrun, "can_we_take", spy)
+    t0 = time.perf_counter()
+    order = _pick(now, planned)
+    elapsed = time.perf_counter() - t0
+    assert len(seen) <= 12
+    assert seen[-1] == (order, "YES_WITH_MOVES")
+    centres = {Target(r.lat_deg, r.lon_deg) for r in REGIONS}
+    targeted = [c for c, _v in seen if c.target not in centres]
+    assert targeted and all(v != "YES" for c, v in seen if c in targeted)
+    print(f"pick_rush_order at 00:00: {elapsed:.1f} s, {len(seen)} dry runs")
+
+
 @pytest.mark.slow
 def test_rush_bumps_something_every_hour():
     fleet, eph = preset.fleet(), preset.ephemeris()
