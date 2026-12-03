@@ -1,0 +1,162 @@
+from __future__ import annotations
+
+import time
+from dataclasses import replace
+
+import pytest
+
+from planner import access, pipeline, rush
+from planner.model import Assignment, OrderState, Target
+from planner.params import COLLECTION_S, FROZEN_WINDOW_S, HORIZON_H, RUSH_LOOKAHEAD_H
+from planner.scenario import REGIONS
+from tests.planner import preset
+
+HOUR = 3600.0
+
+
+@pytest.fixture(scope="module", autouse=True)
+def one_worker():
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("SOLVER_WORKERS", "1")
+        yield
+
+
+def _carry(decisions) -> dict[str, OrderState]:
+    return {
+        oid: OrderState(oid, d.status, d.opportunity_id, d.reason) for oid, d in decisions.items()
+    }
+
+
+def _planned(now: float):
+    _o, opps, diags = preset.preset()
+    orders, states = preset.sandbox(now)
+    out = pipeline.plan(orders, states, opps, diags, preset.fleet(), now)
+    return orders, _carry(out.decisions), opps, diags, out
+
+
+def _pick(now: float, planned):
+    orders, states, opps, diags, out = planned
+    return rush.pick_rush_order(
+        states,
+        opps,
+        out.cpsat.assignments,
+        preset.fleet(),
+        preset.ephemeris(),
+        now,
+        orders=orders,
+        diags=diags,
+    )
+
+
+def _a(start: float) -> Assignment:
+    return Assignment("X", "X-0", "SAT-01", start, start + COLLECTION_S, 10.0)
+
+
+def test_densest_cluster_and_second_one():
+    lo, hi = 1000.0 * HOUR, 1012.0 * HOUR
+    # Four collections within 30 min around lo + 5 h, two around lo + 9 h, one at lo + 1 h.
+    starts = [lo + 5 * HOUR + k * 600.0 for k in range(4)] + [lo + 9 * HOUR, lo + 9.2 * HOUR]
+    starts.append(lo + 1 * HOUR)
+    windows = rush.cluster_windows(sorted(starts), lo, hi)
+    assert len(windows) == 2
+    (w0, w1), (v0, v1) = windows
+    assert w1 - w0 == pytest.approx(2 * HOUR)
+    assert all(w0 <= s and s + COLLECTION_S <= w1 for s in starts[:4])
+    assert all(v0 <= s and s + COLLECTION_S <= v1 for s in starts[4:6])
+    assert v1 <= w0 or v0 >= w1
+
+
+def test_cluster_windows_stay_inside_range():
+    lo, hi = 0.0, 12 * HOUR
+    windows = rush.cluster_windows([lo + 60.0, lo + 120.0, hi - 100.0], lo, hi)
+    for w0, w1 in windows:
+        assert lo <= w0 < w1 <= hi
+    assert rush.cluster_windows([], lo, hi) == []
+    # Starts outside the range (frozen or past the lookahead) are ignored.
+    assert rush.cluster_windows([lo - 10.0, hi + 10.0], lo, hi) == []
+
+
+def test_region_membership_uses_great_circle_radius():
+    la = REGIONS[0]
+    assert rush.region_of(Target(la.lat_deg, la.lon_deg), REGIONS) == la
+    # About 1 degree of latitude is 111 km: inside a 120 km radius, 2 degrees is outside.
+    assert rush.region_of(Target(la.lat_deg + 1.0, la.lon_deg), REGIONS) == la
+    assert rush.region_of(Target(la.lat_deg + 2.0, la.lon_deg), REGIONS) is None
+
+
+def test_rush_order_shape():
+    now = preset.ANCHOR_S + 8 * HOUR
+    planned = _planned(now)
+    order = _pick(now, planned)
+    region = next(r for r in REGIONS if order.name == f"Rush order, {r.name}")
+    assert order.id == "RUSH-1"
+    assert order.priority == 5
+    assert (order.target.lat_deg, order.target.lon_deg) == (region.lat_deg, region.lon_deg)
+    assert now + FROZEN_WINDOW_S <= order.window_start_s < order.window_end_s
+    assert order.window_end_s <= now + RUSH_LOOKAHEAD_H * HOUR
+    assert order.window_end_s - order.window_start_s <= 2 * HOUR + 1e-6
+
+
+def test_rush_id_counts_existing_rush_orders():
+    now = preset.ANCHOR_S + 8 * HOUR
+    orders, states, opps, diags, out = _planned(now)
+    extra = [
+        rush.pick_rush_order(
+            states, opps, {}, preset.fleet(), preset.ephemeris(), now, orders=orders, diags=diags
+        )
+    ]
+    assert extra[0].id == "RUSH-1"
+
+    with_two = [*orders, replace(extra[0], id="RUSH-1"), replace(extra[0], id="RUSH-2")]
+    picked = rush.pick_rush_order(
+        states, opps, {}, preset.fleet(), preset.ephemeris(), now, orders=with_two, diags=diags
+    )
+    assert picked.id == "RUSH-3"
+
+
+def test_rush_without_assignments_still_returns_an_order(caplog):
+    now = preset.ANCHOR_S + 8 * HOUR
+    orders, states, opps, diags, _out = _planned(now)
+    with caplog.at_level("WARNING", logger="planner.rush"):
+        order = rush.pick_rush_order(
+            states, opps, [], preset.fleet(), preset.ephemeris(), now, orders=orders, diags=diags
+        )
+    assert order.priority == 5
+    assert "rush order" in caplog.text
+    assert now + FROZEN_WINDOW_S <= order.window_start_s < order.window_end_s
+    assert order.window_end_s <= now + RUSH_LOOKAHEAD_H * HOUR
+
+
+@pytest.mark.slow
+def test_rush_bumps_something_every_hour():
+    fleet, eph = preset.fleet(), preset.ephemeris()
+    _o, opps, diags = preset.preset()
+    failures = []
+    t0 = time.perf_counter()
+    for hour in range(24):
+        now = preset.ANCHOR_S + hour * HOUR
+        orders, states, _opps, _diags, first = _planned(now)
+        order = _pick(now, (orders, states, opps, diags, first))
+        r_opps, r_diag = access.order_access(order, fleet, eph, (now, now + HORIZON_H * HOUR))
+        states2 = {**states, order.id: OrderState(order.id, "SUBMITTED", None, None)}
+        second = pipeline.plan(
+            [*orders, order],
+            states2,
+            {**opps, order.id: r_opps},
+            {**diags, order.id: r_diag},
+            fleet,
+            now,
+        )
+        mine = second.decisions[order.id]
+        displaced = [
+            oid
+            for oid, d in second.decisions.items()
+            if oid != order.id
+            and d.changed
+            and (d.status == "MOVED" or (d.status == "REJECTED" and d.reason.code == "BUMPED"))
+        ]
+        print(f"hour {hour:02d}: {order.name}, {mine.status}, displaced {displaced}")
+        if mine.status != "SCHEDULED" or not displaced:
+            failures.append((hour, order.name, mine.status, mine.reason.code, displaced))
+    print(f"24 hours in {time.perf_counter() - t0:.0f} s")
+    assert failures == []
