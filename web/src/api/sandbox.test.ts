@@ -1,0 +1,121 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ShellDocument } from "@/gql/graphql";
+import { GqlError, gqlRequest } from "./client";
+import { SANDBOX_KEY, onSandboxRenewed, resetSandboxStateForTests } from "./sandbox";
+
+type Reply = { id?: string; created?: boolean; status?: number; body?: unknown };
+
+function respond({ id, created = false, status = 200, body = { data: {} } }: Reply): Response {
+  const headers = new Headers({ "Content-Type": "application/json" });
+  if (id) headers.set("X-Sandbox-Id", id);
+  if (created) headers.set("X-Sandbox-Created", "1");
+  return new Response(JSON.stringify(body), { status, headers });
+}
+
+const fetchMock = vi.fn<typeof fetch>();
+
+/** The X-Sandbox-Id header the nth fetch call carried, or null. */
+function sentId(n: number): string | null {
+  const call = fetchMock.mock.calls[n];
+  if (!call) throw new Error(`fetch was not called ${n + 1} times`);
+  return new Headers(call[1]?.headers).get("X-Sandbox-Id");
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  resetSandboxStateForTests();
+  fetchMock.mockReset();
+  vi.stubGlobal("fetch", fetchMock);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("sandbox id", () => {
+  it("stores and renews sandbox id", async () => {
+    const renewed = vi.fn();
+    const stop = onSandboxRenewed(renewed);
+
+    fetchMock.mockResolvedValueOnce(respond({ id: "sb-1", created: true }));
+    await gqlRequest(ShellDocument);
+    expect(sentId(0)).toBeNull();
+    expect(localStorage.getItem(SANDBOX_KEY)).toBe("sb-1");
+    // A first visit creates a sandbox; that is not a renewal.
+    expect(renewed).not.toHaveBeenCalled();
+
+    fetchMock.mockResolvedValueOnce(respond({ id: "sb-2", created: true }));
+    await gqlRequest(ShellDocument);
+    expect(sentId(1)).toBe("sb-1");
+    expect(localStorage.getItem(SANDBOX_KEY)).toBe("sb-2");
+    expect(renewed).toHaveBeenCalledTimes(1);
+    expect(renewed).toHaveBeenCalledWith({ previousId: "sb-1", id: "sb-2" });
+
+    stop();
+  });
+
+  it("sends the stored id and keeps it when the server agrees", async () => {
+    localStorage.setItem(SANDBOX_KEY, "sb-7");
+    const renewed = vi.fn();
+    const stop = onSandboxRenewed(renewed);
+    fetchMock.mockResolvedValueOnce(respond({ id: "sb-7" }));
+
+    await gqlRequest(ShellDocument);
+
+    expect(sentId(0)).toBe("sb-7");
+    expect(localStorage.getItem(SANDBOX_KEY)).toBe("sb-7");
+    expect(renewed).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("holds parallel first requests until the first one has an id", async () => {
+    let release: (r: Response) => void = () => {};
+    fetchMock.mockReturnValueOnce(new Promise<Response>((resolve) => (release = resolve)));
+    fetchMock.mockResolvedValueOnce(respond({ id: "sb-1" }));
+
+    const first = gqlRequest(ShellDocument);
+    const second = gqlRequest(ShellDocument);
+    await Promise.resolve();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    release(respond({ id: "sb-1", created: true }));
+    await Promise.all([first, second]);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(sentId(1)).toBe("sb-1");
+  });
+});
+
+describe("errors", () => {
+  it("raises GraphQL errors with their code and field", async () => {
+    fetchMock.mockResolvedValueOnce(
+      respond({
+        id: "sb-1",
+        body: {
+          data: null,
+          errors: [
+            {
+              message: "windowEnd must be after windowStart",
+              extensions: { code: "VALIDATION", field: "windowEnd" },
+            },
+          ],
+        },
+      }),
+    );
+
+    const error = await gqlRequest(ShellDocument).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(GqlError);
+    expect(error).toMatchObject({
+      message: "windowEnd must be after windowStart",
+      code: "VALIDATION",
+      field: "windowEnd",
+    });
+  });
+
+  it("raises on a non-200 response", async () => {
+    fetchMock.mockResolvedValueOnce(respond({ status: 502, body: { detail: "bad gateway" } }));
+
+    await expect(gqlRequest(ShellDocument)).rejects.toMatchObject({ code: "HTTP", status: 502 });
+  });
+});

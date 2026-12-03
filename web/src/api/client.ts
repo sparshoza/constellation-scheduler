@@ -1,0 +1,89 @@
+import type { TypedDocumentNode } from "@graphql-typed-document-node/core";
+import { print } from "graphql";
+import { SANDBOX_HEADER, currentSandboxId, rememberSandbox } from "./sandbox";
+
+export const GRAPHQL_URL = "/graphql";
+
+type GraphQLErrorBody = {
+  message: string;
+  extensions?: { code?: string; field?: string };
+};
+
+type GraphQLResponse<T> = { data?: T | null; errors?: GraphQLErrorBody[] };
+
+/** A failed request: an HTTP failure (code "HTTP") or the first GraphQL error the server sent. */
+export class GqlError extends Error {
+  readonly code: string;
+  readonly field: string | null;
+  readonly status: number;
+
+  constructor(message: string, options: { code: string; field?: string | null; status: number }) {
+    super(message);
+    this.name = "GqlError";
+    this.code = options.code;
+    this.field = options.field ?? null;
+    this.status = options.status;
+  }
+}
+
+// With no stored id, the first request creates the sandbox. Requests made meanwhile wait for
+// it, so a cold page load makes one sandbox, not one per parallel query.
+let firstRequest: Promise<unknown> | null = null;
+
+async function send<TResult>(query: string, variables: unknown): Promise<TResult> {
+  const sentId = currentSandboxId();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  };
+  if (sentId) headers[SANDBOX_HEADER] = sentId;
+
+  const response = await fetch(GRAPHQL_URL, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ query, variables: variables ?? {} }),
+  });
+  rememberSandbox(response.headers, sentId);
+
+  if (!response.ok) {
+    throw new GqlError(`The server answered ${response.status}.`, {
+      code: "HTTP",
+      status: response.status,
+    });
+  }
+  const body = (await response.json()) as GraphQLResponse<TResult>;
+  const first = body.errors?.[0];
+  if (first) {
+    throw new GqlError(first.message, {
+      code: first.extensions?.code ?? "GRAPHQL",
+      field: first.extensions?.field ?? null,
+      status: response.status,
+    });
+  }
+  if (body.data == null) {
+    throw new GqlError("The server sent no data.", { code: "GRAPHQL", status: response.status });
+  }
+  return body.data;
+}
+
+/** Send one typed operation to the API, carrying the visitor's sandbox id. */
+export async function gqlRequest<TResult, TVars>(
+  doc: TypedDocumentNode<TResult, TVars>,
+  vars?: TVars,
+): Promise<TResult> {
+  const query = print(doc);
+  if (currentSandboxId() === null) {
+    if (firstRequest) {
+      await firstRequest.catch(() => undefined);
+    } else {
+      const pending = send<TResult>(query, vars);
+      firstRequest = pending;
+      try {
+        return await pending;
+      } finally {
+        firstRequest = null;
+      }
+    }
+  }
+  return send<TResult>(query, vars);
+}

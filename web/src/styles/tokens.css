@@ -1,0 +1,78 @@
+/*
+ * Constellation Scheduler design tokens. Light theme only.
+ *
+ * The chrome is ink on a cool blue-grey ground; colour is spent on data (the four order statuses)
+ * and on nothing else. Every text pair below reaches WCAG 2.2 AA (4.5:1) on --ground, --surface
+ * and --raised; every status colour and the focus ring reach 3:1 on --map-land as graphics.
+ *
+ * Status encoding never relies on colour alone. Each status has a glyph (map, lists, legends)
+ * and a bar fill (timeline):
+ *   SUBMITTED  grey   hollow circle   dashed outline bar
+ *   SCHEDULED  blue   filled circle   solid bar
+ *   MOVED      orange filled diamond  diagonal hatch bar
+ *   REJECTED   red    cross           no bar (it holds no slot)
+ */
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --ground: #f2f4f7;
+  --surface: #ffffff;
+  --raised: #e9edf2;
+  --raised-hover: #dde3ea;
+  --border: #e1e5ea;
+  --rule: #edf0f3;
+  --control: #7a828d; /* form field edges: 3:1 on --ground and --surface */
+  --map-land: #dde2e8;
+
+  /* Text */
+  --text: #0b0d10;
+  --muted: #5b626c;
+
+  /* Actions */
+  --primary: #14171b;
+  --primary-hover: #2b3138;
+  --on-primary: #ffffff;
+  --focus: #1d5fbf;
+
+  /* Order status */
+  --status-submitted: #4b5563;
+  --status-scheduled: #1d5fbf;
+  --status-moved: #a34e00;
+  --status-rejected: #b3261e;
+
+  /* Feedback text */
+  --positive: #1f6f43;
+  --negative: #b3261e;
+
+  /* Type */
+  --font-sans: "Geist Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --fs-title: 1.5rem; /* 24px */
+  --fs-section: 1rem; /* 16px */
+  --fs-figure: 1.125rem; /* 18px */
+  --fs-body: 0.875rem; /* 14px */
+  --fs-small: 0.75rem; /* 12px */
+  --lh-body: 1.43;
+
+  /* Space, on a 4px base */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --gap: 12px;
+  --pad: 24px;
+
+  /* Shape */
+  --radius-card: 8px;
+  --radius-control: 6px;
+  --radius-chip: 4px;
+  --control-height: 36px;
+  --tap-target: 44px;
+
+  /* Motion: transform and opacity only */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-press: 120ms;
+  --duration-move: 360ms;
+}

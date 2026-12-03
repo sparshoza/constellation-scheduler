@@ -1,0 +1,204 @@
+# Operations the web app sends. `npm run codegen` turns each one into a typed document in src/gql.
+
+fragment ReasonFields on Reason {
+  code
+  text
+  facts
+}
+
+fragment AssignmentFields on Assignment {
+  orderId
+  opportunityId
+  satId
+  start
+  end
+  offNadirDeg
+}
+
+fragment PlanSummaryFields on PlanSummary {
+  value
+  scheduledCount
+  solveMs
+  status
+}
+
+fragment OrderFields on Order {
+  id
+  name
+  lat
+  lon
+  windowStart
+  windowEnd
+  priority
+  maxOffNadir
+  status
+  reason {
+    ...ReasonFields
+  }
+  assignment {
+    ...AssignmentFields
+  }
+}
+
+query Shell {
+  sandbox {
+    id
+    expiresAt
+    createdFresh
+  }
+  orbitSnapshot {
+    source
+    fetchedAt
+    epochMin
+    epochMax
+  }
+  compare {
+    cpsat {
+      ...PlanSummaryFields
+    }
+    greedy {
+      ...PlanSummaryFields
+    }
+  }
+}
+
+query Fleet {
+  fleet {
+    satId
+    orbitName
+    norad
+    epoch
+  }
+}
+
+query Orders($status: OrderStatus) {
+  orders(status: $status) {
+    ...OrderFields
+  }
+}
+
+query OrderDetail($id: String!) {
+  order(id: $id) {
+    ...OrderFields
+    opportunities {
+      id
+      satId
+      start
+      end
+      offNadirDeg
+    }
+    events {
+      fromStatus
+      toStatus
+      reasonCode
+      at
+    }
+  }
+}
+
+query Plan {
+  plan {
+    id
+    solver
+    status
+    value
+    objective
+    bestBound
+    solveMs
+    summary
+    createdAt
+    assignments {
+      ...AssignmentFields
+    }
+  }
+}
+
+query Capacity($bucketHours: Int!) {
+  capacity(bucketHours: $bucketHours) {
+    satId
+    start
+    end
+    planned
+    limit
+  }
+}
+
+query GroundTracks($satIds: [String!]!, $fromTime: DateTime!, $toTime: DateTime!, $stepSeconds: Int!) {
+  groundTracks(satIds: $satIds, fromTime: $fromTime, toTime: $toTime, stepSeconds: $stepSeconds) {
+    satId
+    points {
+      t
+      lat
+      lon
+    }
+  }
+}
+
+query CanWeTake($input: OrderInput!) {
+  canWeTake(input: $input) {
+    verdict
+    assignment {
+      ...AssignmentFields
+    }
+    moved
+    bumped
+    reason {
+      ...ReasonFields
+    }
+  }
+}
+
+fragment SubmitResultFields on SubmitOrderResult {
+  __typename
+  ... on Order {
+    ...OrderFields
+  }
+  ... on IdempotencyConflict {
+    key
+    orderId
+    message
+  }
+  ... on ValidationError {
+    field
+    message
+  }
+  ... on SandboxFull {
+    limit
+    message
+  }
+}
+
+mutation SubmitOrder($key: String!, $input: OrderInput!) {
+  submitOrder(key: $key, input: $input) {
+    ...SubmitResultFields
+  }
+}
+
+mutation RunSchedule {
+  runSchedule {
+    __typename
+    ... on Plan {
+      id
+      value
+      solveMs
+      summary
+    }
+    ... on RateLimited {
+      retryAfterSeconds
+    }
+  }
+}
+
+mutation AddRushOrder {
+  addRushOrder {
+    ...SubmitResultFields
+  }
+}
+
+mutation ResetSandbox {
+  resetSandbox {
+    id
+    expiresAt
+    createdFresh
+  }
+}

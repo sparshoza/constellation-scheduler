@@ -1,0 +1,31 @@
+import type { OrderStatus } from "@/gql/graphql";
+import { STATUS, STATUS_ORDER } from "./status";
+
+/** The status glyph alone, for the map, lists and legends. Decorative: pair it with the label. */
+export function StatusMark({ status, size = 12 }: { status: OrderStatus; size?: number }) {
+  const { colour, glyph } = STATUS[status];
+  return (
+    <svg width={size} height={size} viewBox="0 0 12 12" aria-hidden="true" focusable="false" className="shrink-0">
+      {glyph === "ring" && <circle cx="6" cy="6" r="4.25" fill="none" stroke={colour} strokeWidth="1.5" />}
+      {glyph === "dot" && <circle cx="6" cy="6" r="5" fill={colour} />}
+      {glyph === "diamond" && <path d="M6 0.5 11.5 6 6 11.5 0.5 6Z" fill={colour} />}
+      {glyph === "cross" && (
+        <path d="M2 2 10 10M10 2 2 10" stroke={colour} strokeWidth="2.25" strokeLinecap="round" />
+      )}
+    </svg>
+  );
+}
+
+/** One line naming every status with its glyph: the key for the map and the timeline. */
+export function StatusLegend() {
+  return (
+    <ul className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted" aria-label="Order status key">
+      {STATUS_ORDER.map((status) => (
+        <li key={status} className="flex items-center gap-1.5">
+          <StatusMark status={status} />
+          {STATUS[status].label}
+        </li>
+      ))}
+    </ul>
+  );
+}
