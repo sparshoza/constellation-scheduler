@@ -1,0 +1,12 @@
+{
+  "orders": 1000,
+  "seed": 7,
+  "time_limit_s": 30.0,
+  "workers": 20,
+  "opportunities": 31125,
+  "conflict_pairs": 1039974,
+  "greedy_s": 0.14030600000114646,
+  "conflict_pairs_s": 11.030860699996992,
+  "cpsat_total_s": 46.8320848000003,
+  "command": "uv run python bench/phases.py --size 1000 --seed 7 --time-limit 30"
+}
