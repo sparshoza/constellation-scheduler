@@ -1,6 +1,7 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { STATUS } from "@/app/status";
+import { getPick, setMarker, setPicking } from "@/state/pick";
 import { getSelection, selectOrder, selectSat } from "@/state/selection";
 import { bumpedOrder, fleet, scheduledOrder, submittedOrder } from "@/test/fixtures";
 import { renderWithClient } from "@/test/render";
@@ -120,5 +121,52 @@ describe("WorldMap", () => {
     expect(region).not.toContain("TEST ORBIT");
     expect(region).not.toContain("90002");
     expect(within(document.body).queryByText(/NORAD/)).toBeNull();
+  });
+});
+
+describe("WorldMap pick mode", () => {
+  const svg = () => screen.getByRole("img", { name: /map of order targets/i });
+  const mockBox = () =>
+    vi.spyOn(svg(), "getBoundingClientRect").mockReturnValue({ left: 0, top: 0, width: 960, height: 480, right: 960, bottom: 480, x: 0, y: 0, toJSON: () => ({}) });
+
+  it("picks the clicked place instead of selecting a target, and leaves pick mode", async () => {
+    renderWithClient(<WorldMap />);
+    await waitFor(() => expect(target("ord-1")).not.toBeNull());
+    mockBox();
+    act(() => setPicking(true));
+    fireEvent.click(target("ord-1") as SVGGElement, { clientX: 480, clientY: 240 });
+    const { picked, picking } = getPick();
+    expect(picking).toBe(false);
+    expect(picked?.lat).toBeCloseTo(0, 0);
+    expect(picked?.lon).toBeCloseTo(0, 0);
+    expect(getSelection().selectedOrderId).toBeNull();
+  });
+
+  it("keeps waiting when the click lands outside the globe", async () => {
+    renderWithClient(<WorldMap />);
+    await waitFor(() => expect(target("ord-1")).not.toBeNull());
+    mockBox();
+    act(() => setPicking(true));
+    fireEvent.click(svg(), { clientX: 2, clientY: 2 });
+    expect(getPick().picked).toBeNull();
+    expect(getPick().picking).toBe(true);
+  });
+
+  it("does not pick when pick mode is off, and a target click still selects", async () => {
+    renderWithClient(<WorldMap />);
+    await waitFor(() => expect(target("ord-1")).not.toBeNull());
+    mockBox();
+    fireEvent.click(target("ord-1") as SVGGElement, { clientX: 480, clientY: 240 });
+    expect(getPick().picked).toBeNull();
+    expect(getSelection().selectedOrderId).toBe("ord-1");
+  });
+
+  it("marks the form's point and says so in the summary", async () => {
+    renderWithClient(<WorldMap />);
+    await waitFor(() => expect(target("ord-1")).not.toBeNull());
+    expect(document.querySelector("[data-pick-marker]")).toBeNull();
+    act(() => setMarker({ lat: 10, lon: 20 }));
+    expect(document.querySelector("[data-pick-marker]")).not.toBeNull();
+    expect(document.getElementById("map-summary")).toHaveTextContent("Check point: 10.00, 20.00.");
   });
 });

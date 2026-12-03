@@ -51,3 +51,36 @@ test("schedule, read every reason, then add a rush order that moves or bumps wor
   for (const id of quoted) expect(ids.has(id)).toBe(true);
   await expect(table.getByText(quoted[0] ?? "", { exact: true }).first()).toBeVisible();
 });
+
+test("capacity shows by satellite, and a dry run answers without changing the table", async ({ page }) => {
+  await page.goto("/");
+  const table = page.getByRole("table", { name: "Orders" });
+  await expect(table.locator("tbody tr").first()).toBeVisible();
+
+  // Capacity: one meter per satellite, named SAT-NN only, and the note about free capacity.
+  const sats = page.getByRole("list", { name: "Capacity by satellite" });
+  await expect(sats.locator("[data-meter]").first()).toBeVisible();
+  for (const name of await sats.locator("[data-meter] > span:first-child").allInnerTexts()) expect(name).toMatch(/^SAT-\d+$/);
+  await expect(page.getByText("Free means free capacity, not guaranteed access over a given place.")).toBeVisible();
+
+  const before = await table.locator("tbody").innerText();
+  const count = await table.locator("tbody tr").count();
+
+  await page.getByLabel("Latitude").fill("51.9");
+  await page.getByLabel("Longitude").fill("4.4");
+  await page.getByLabel("Priority").selectOption("5");
+  await page.getByRole("button", { name: "Check order" }).click();
+  const answer = page.getByRole("status", { name: "Check result" });
+  await expect(answer).toBeVisible({ timeout: 30_000 });
+  await expect(answer).toContainText(/^(Yes|No)/);
+  await expect(page.getByText("Nothing was saved. This is a check only.")).toBeVisible();
+
+  // Nothing changed: same rows, same text, and no extra order.
+  expect(await table.locator("tbody tr").count()).toBe(count);
+  expect(await table.locator("tbody").innerText()).toBe(before);
+
+  // A bad value is caught before anything is sent.
+  await page.getByLabel("Latitude").fill("95");
+  await page.getByRole("button", { name: "Check order" }).click();
+  await expect(page.getByText("Latitude must be between -90 and 90 degrees.")).toBeVisible();
+});

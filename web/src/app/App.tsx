@@ -1,5 +1,7 @@
+import { CapacityView } from "@/features/capacity/CapacityView";
 import { CompareStrip } from "@/features/compare/CompareStrip";
 import { WorldMap } from "@/features/map/WorldMap";
+import { DryRunForm } from "@/features/dryrun/DryRunForm";
 import { OrderDetail } from "@/features/orders/OrderDetail";
 import { OrderTable } from "@/features/orders/OrderTable";
 import { Timeline } from "@/features/timeline/Timeline";
@@ -36,7 +38,8 @@ export function App() {
             <h3 id="dry-run-title" className="font-medium">
               Can we take this?
             </h3>
-            <p className="text-muted">A dry run against the current plan. Nothing is stored.</p>
+            <p className="text-muted">Ask whether the current plan has room for one more order.</p>
+            <DryRunForm />
           </section>
         </Region>
         <Region
@@ -59,7 +62,9 @@ export function App() {
         >
           <OrderTable />
         </Region>
-        <Region id="capacity" title="Capacity" note="How full each satellite is, and free slots by day." className="lg:col-span-2" />
+        <Region id="capacity" title="Capacity" note="How full each satellite is, and free slots by day." className="lg:col-span-2">
+          <CapacityView />
+        </Region>
       </main>
     </div>
   );

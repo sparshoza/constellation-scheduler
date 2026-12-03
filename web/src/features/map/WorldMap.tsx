@@ -1,16 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
 import { geoEqualEarth, geoPath } from "d3-geo";
-import { useMemo } from "react";
+import { useMemo, type MouseEvent } from "react";
 import { feature } from "topojson-client";
 import type { GeometryCollection, Topology } from "topojson-specification";
 import land110m from "world-atlas/land-110m.json";
 import { StatusGlyph } from "@/app/StatusMark";
 import { STATUS, STATUS_ORDER, statusLabel } from "@/app/status";
 import { gqlRequest } from "@/api/client";
+import { cn } from "@/lib/utils";
 import { GroundTracksDocument } from "@/gql/graphql";
 import { useOrders } from "@/features/orders/queries";
 import { HORIZON_H, useCurrentHour } from "@/features/timeline/horizon";
 import { HOUR_MS } from "@/features/timeline/view";
+import { pickPoint, usePick } from "@/state/pick";
 import { selectOrder, useSelection } from "@/state/selection";
 import { splitAtAntimeridian } from "./tracks";
 
@@ -55,6 +57,7 @@ function useGroundTrack(satId: string | null, from: number) {
 export function WorldMap() {
   const orders = useOrders();
   const { selectedOrderId, selectedSatId } = useSelection();
+  const { picking, marker } = usePick();
   const horizonStart = useCurrentHour();
   const track = useGroundTrack(selectedSatId, horizonStart);
 
@@ -84,8 +87,29 @@ export function WorldMap() {
     statuses: (list ?? []).map((o) => o.status),
     selected: selected ? `${selected.name}, ${statusLabel(selected.status, selected.reason?.code)}${selected.assignment ? `, ${selected.assignment.satId}` : ""}` : null,
     satId: selectedSatId,
+    picking,
+    marker,
     trackState: selectedSatId ? (track.isError ? "failed" : track.isPending ? "loading" : "shown") : "none",
   });
+
+  const markerAt = marker ? project(marker.lon, marker.lat) : null;
+
+  // In pick mode a click anywhere on the globe chooses the check point; a click off the globe
+  // is ignored and the mode stays on.
+  function onMapClick(event: MouseEvent<SVGSVGElement>) {
+    if (!picking) return;
+    const box = event.currentTarget.getBoundingClientRect();
+    if (box.width === 0 || box.height === 0) return;
+    const x = ((event.clientX - box.left) / box.width) * W;
+    const y = ((event.clientY - box.top) / box.height) * H;
+    const at = projection.invert?.([x, y]);
+    if (!at || !Number.isFinite(at[0]) || !Number.isFinite(at[1])) return;
+    // The inverse is only meaningful on the globe: a point that does not project back to the click
+    // lies off the edge.
+    const back = projection(at);
+    if (!back || Math.hypot(back[0] - x, back[1] - y) > 0.5 || Math.abs(at[0]) > 180 || Math.abs(at[1]) > 90) return;
+    pickPoint(at[1], at[0]);
+  }
 
   const ordered = [...targets.filter((t) => t.order.id !== selectedOrderId), ...targets.filter((t) => t.order.id === selectedOrderId)];
 
@@ -96,7 +120,9 @@ export function WorldMap() {
         role="img"
         aria-label="Map of order targets"
         aria-describedby="map-summary"
-        className="block h-auto w-full"
+        data-picking={picking || undefined}
+        onClick={onMapClick}
+        className={cn("block h-auto w-full", picking && "cursor-crosshair")}
       >
         <path d={SPHERE_PATH} fill="var(--surface)" stroke="var(--border)" />
         <path d={LAND_PATH} fill="var(--map-land)" />
@@ -130,8 +156,10 @@ export function WorldMap() {
               data-glyph={STATUS[order.status].glyph}
               data-selected={isSelected || undefined}
               transform={`translate(${x} ${y})`}
-              onClick={() => selectOrder(order.id, order.assignment?.satId ?? null)}
-              className="cursor-pointer"
+              onClick={() => {
+                if (!picking) selectOrder(order.id, order.assignment?.satId ?? null);
+              }}
+              className={picking ? undefined : "cursor-pointer"}
             >
               <title>{`${order.name} (${order.id}): ${statusLabel(order.status, order.reason?.code)}`}</title>
               <circle r={HIT_R} fill="transparent" />
@@ -142,6 +170,12 @@ export function WorldMap() {
             </g>
           );
         })}
+        {markerAt && (
+          <g data-pick-marker transform={`translate(${markerAt[0]} ${markerAt[1]})`} pointerEvents="none">
+            <path d="M-7 0H7M0 -7V7" stroke="var(--surface)" strokeWidth="5" strokeLinecap="round" />
+            <path d="M-7 0H7M0 -7V7" stroke="var(--text)" strokeWidth="2" strokeLinecap="round" />
+          </g>
+        )}
       </svg>
       <figcaption id="map-summary" className="text-muted">
         {caption}
@@ -156,6 +190,8 @@ function describe(a: {
   statuses: (keyof typeof STATUS)[];
   selected: string | null;
   satId: string | null;
+  picking: boolean;
+  marker: { lat: number; lon: number } | null;
   trackState: "none" | "loading" | "failed" | "shown";
 }): string {
   if (a.loading) return "Loading order targets.";
@@ -173,5 +209,7 @@ function describe(a: {
   else if (a.trackState === "loading") parts.push(`Loading the ground track of ${a.satId}.`);
   else if (a.trackState === "failed") parts.push(`The ground track of ${a.satId} could not be loaded.`);
   else parts.push("Select a satellite row in the timeline, or an order that is placed, to draw its ground track.");
+  if (a.marker) parts.push(`Check point: ${a.marker.lat.toFixed(2)}, ${a.marker.lon.toFixed(2)}.`);
+  if (a.picking) parts.push("Pick mode is on: click the map to choose the check point.");
   return parts.join(" ");
 }

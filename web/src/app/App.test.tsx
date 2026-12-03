@@ -19,7 +19,7 @@ const shell = {
 afterEach(() => vi.unstubAllGlobals());
 
 it("shows the product, the orbit epoch and honest empty states before the first run", async () => {
-  stubGraphql({ Shell: shell, Orders: { orders: [] }, Fleet: { fleet } });
+  stubGraphql({ Shell: shell, Orders: { orders: [] }, Fleet: { fleet }, Capacity: { capacity: [] } });
   renderWithClient(<App />);
 
   expect(screen.getByRole("heading", { level: 1, name: "Constellation Scheduler" })).toBeInTheDocument();
@@ -39,7 +39,7 @@ it("lists placed orders by SAT-NN and keeps orbit names out of everything but th
     cpsat: { value: 654, scheduledCount: 164, solveMs: 800, status: "OPTIMAL" },
     greedy: null,
   };
-  stubGraphql({ Shell: { ...shell, compare }, Orders: { orders: [scheduledOrder, bumpedOrder] }, Fleet: { fleet } });
+  stubGraphql({ Shell: { ...shell, compare }, Orders: { orders: [scheduledOrder, bumpedOrder] }, Fleet: { fleet }, Capacity: { capacity: [] } });
   const { container } = renderWithClient(<App />);
 
   const table = await screen.findByRole("table", { name: "Orders" });
