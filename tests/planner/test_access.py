@@ -163,13 +163,71 @@ def test_night_pass_counts_geometric_not_daylight(one_sat, eph_one):
     assert diag.daylight_passes == 0
 
 
-def test_short_clipped_pass_without_candidates_uses_sun_at_pass_start(one_sat, eph_one):
+def test_window_edge_cutting_pass_below_collection_is_not_counted(one_sat, eph_one):
     target, t = _overhead(eph_one, 0, want_daylight=True)
-    order = _order(target, t, t + 10.0)
+    _o, full = access.order_access(
+        _order(target, t - 900.0, t + 900.0), one_sat, eph_one, (t - 900.0, t + 900.0)
+    )
+    end = full.passes[0].end_s
+    # The window keeps only the last 14 s of a sunlit pass: in limit, but no room to collect.
+    order = _order(target, end - 13.0, t + 900.0)
     opps, diag = access.order_access(order, one_sat, eph_one, (t - DAY, t + DAY))
     assert opps == []
-    assert diag.geometric_passes == 1
-    assert diag.daylight_passes == 1
+    assert diag.geometric_passes == 0
+    assert diag.daylight_passes == 0
+    # One second more fits exactly one collection.
+    order = _order(target, end - COLLECTION_S, t + 900.0)
+    opps, diag = access.order_access(order, one_sat, eph_one, (t - DAY, t + DAY))
+    assert len(opps) == 1 and opps[0].end_s == end
+    assert diag.geometric_passes == diag.daylight_passes == 1
+
+
+def test_as_of_drops_pass_cut_by_now_below_a_collection(one_sat, eph_one):
+    target, t = _overhead(eph_one, 0, want_daylight=True)
+    order = _order(target, t - 900.0, t + 900.0)
+    opps, diag = access.order_access(order, one_sat, eph_one, (t - 900.0, t + 900.0))
+    now = diag.passes[0].end_s - 10.0
+    w_opps, w_diags = access.as_of({"ORD-1": opps}, {"ORD-1": diag}, now, t + DAY, {})
+    assert w_opps["ORD-1"] == []
+    assert w_diags["ORD-1"].geometric_passes == 0
+    assert w_diags["ORD-1"].daylight_passes == 0
+
+
+def _assert_invariant(opps, diags):
+    for order_id, items in opps.items():
+        d = diags[order_id]
+        assert (len(items) == 0) == (d.daylight_passes == 0), order_id
+        assert d.daylight_passes <= d.geometric_passes, order_id
+        assert all(p.candidate_starts for p in d.passes), order_id
+
+
+def test_access_invariant_over_random_orders(fleet, eph_all, anchor):
+    rng = np.random.default_rng(20261203)
+    orders = []
+    for n in range(300):
+        start = anchor + rng.uniform(0.0, DAY)
+        length = float(np.exp(rng.uniform(np.log(30.0), np.log(DAY))))
+        target = Target(float(rng.uniform(-80.0, 80.0)), float(rng.uniform(-180.0, 180.0)))
+        orders.append(_order(target, start, start + length, f"ORD-{n}", rng.uniform(10.0, 45.0)))
+    horizon = (anchor, anchor + DAY)
+    opps, diags = access.access_for_orders(orders, fleet, eph_all, horizon)
+    _assert_invariant(opps, diags)
+    assert sum(d.geometric_passes > d.daylight_passes for d in diags.values()) > 0
+    assert sum(len(v) > 0 for v in opps.values()) > 0
+
+    for _ in range(5):
+        now = anchor + rng.uniform(0.0, DAY)
+        end = now + rng.uniform(600.0, DAY)
+        keep = {}
+        for order_id, items in opps.items():
+            if items and rng.random() < 0.3:
+                keep[order_id] = items[int(rng.integers(len(items)))].id
+        w_opps, w_diags = access.as_of(opps, diags, now, end, keep)
+        _assert_invariant(w_opps, w_diags)
+        for order_id, items in w_opps.items():
+            assert all(
+                (o.start_s >= now and o.end_s <= end) or o.id == keep.get(order_id) for o in items
+            )
 
 
 def test_polar_target_has_no_access(fleet, eph_all, anchor):
@@ -272,16 +330,17 @@ def test_single_order_under_300ms(fleet, eph_72h, anchor):
 
 
 def test_short_near_nadir_pass_between_coarse_samples_is_found(fleet, anchor):
-    # The lowest satellite moves fast in angle near the nadir: with a 3 degree limit and the
-    # target under the track halfway between two 30 s samples, both samples are far outside.
+    # The lowest satellite moves fast in angle near the nadir: with an 8 degree limit and the
+    # target under the track halfway between two 30 s samples, both samples are outside the
+    # coarse margin, yet the pass is long enough for a collection.
     low = Fleet(sats=(fleet.by_id("SAT-03"),), epoch_s=fleet.epoch_s, source=fleet.source)
     eph = orbits.propagate(low, anchor, anchor + 3600.0, 30.0)
     t = float(eph.times_s[60]) + 15.0
     target = _subsat(orbits.propagate_one(low.sats[0], np.array([t]))[0])
     tgt = geometry.geodetic_to_ecef(target.lat_deg, target.lon_deg)
-    assert geometry.off_nadir_deg(eph.ecef_km[0, 60:62], tgt).min() > 3.0 + 3.0
+    assert geometry.off_nadir_deg(eph.ecef_km[0, 60:62], tgt).min() > 8.0 + 3.0
 
-    order = _order(target, anchor, anchor + 3600.0, limit=3.0)
+    order = _order(target, anchor, anchor + 3600.0, limit=8.0)
     _opps, diag = access.order_access(order, low, eph, (anchor, anchor + 3600.0))
     assert diag.geometric_passes == 1
     assert diag.passes[0].start_s <= t <= diag.passes[0].end_s

@@ -8,6 +8,7 @@ cut each pass into a few candidate collection slots.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import replace
 
 import numpy as np
 from sgp4.api import Satrec
@@ -42,25 +43,28 @@ def _runs(mask: np.ndarray) -> list[tuple[int, int]]:
     return [(int(a), int(b) - 1) for a, b in zip(edges[::2], edges[1::2], strict=True)]
 
 
-def _pick_candidates(first: int, last: int, i_min: int, daylit: np.ndarray) -> list[int]:
-    """Indices into the refine grid of up to MAX_CANDIDATES_PER_PASS collection starts.
+def _candidate_indices(first: int, last: int, i_min: int) -> tuple[int, list[int]]:
+    """All collection starts of a pass as refine-grid indices, and the minimum point.
 
     Starts lie every CANDIDATE_SPACING_S from the pass start while the 15 s collection still
     ends inside the pass. The minimum off-nadir time is always a candidate (moved earlier if
     the collection would overrun the pass end); grid starts closer than the spacing to it are
-    dropped. Night starts are removed, then the cap keeps the minimum point and the starts
-    nearest to it, which stay evenly spaced.
+    dropped. An empty list means the pass cannot hold a collection.
     """
     step = int(round(CANDIDATE_SPACING_S / REFINE_STEP_S))
     collect = int(round(COLLECTION_S / REFINE_STEP_S))
     last_start = last - collect
     if last_start < first:
-        return []
+        return -1, []
     best = min(i_min, last_start)
     grid = [i for i in range(first, last_start + 1, step) if abs(i - best) >= step]
-    picks = [i for i in [best, *grid] if daylit[i]]
-    picks.sort(key=lambda i: (abs(i - best), i))
-    return sorted(picks[:MAX_CANDIDATES_PER_PASS])
+    return best, sorted([best, *grid])
+
+
+def _cap(indices: list[int], best: int) -> list[int]:
+    """Keep the minimum point and the starts nearest to it, which stay evenly spaced."""
+    ranked = sorted(indices, key=lambda i: (abs(i - best), i))
+    return sorted(ranked[:MAX_CANDIDATES_PER_PASS])
 
 
 def order_access(
@@ -68,11 +72,11 @@ def order_access(
 ) -> tuple[list[Opportunity], AccessDiagnostics]:
     """Opportunities and pass records for one order.
 
-    A pass is a contiguous stretch of 1 s samples within the off-nadir limit (geometric).
-    A pass is daylight when any of its candidate starts has the sun at least
-    MIN_SUN_ELEVATION_DEG above the target; a pass too short to hold one collection has no
-    candidates and is judged by the sun at its start. Only daylight candidates become
-    opportunities. rev comes from the coarse ephemeris sample at or before each start.
+    A pass is a contiguous stretch of 1 s samples within the off-nadir limit. It is recorded
+    only if it can hold a collection (at least one candidate start). Candidates with the sun
+    at least MIN_SUN_ELEVATION_DEG above the target at their start become opportunities (at
+    most MAX_CANDIDATES_PER_PASS per pass); a pass is daylight iff it has at least one.
+    rev comes from the coarse ephemeris sample at or before each start.
     """
     times = eph.times_s
     t0 = max(order.window_start_s, horizon[0], float(times[0]))
@@ -117,35 +121,25 @@ def order_access(
             off = geometry.off_nadir_deg(ecef, target)
             for first, last in _runs(off <= limit):
                 i_min = first + int(np.argmin(off[first : last + 1]))
-                sun_up = np.zeros(len(grid_t), dtype=bool)
-                sun_up[first : last + 1] = (
-                    geometry.sun_elevation_deg(
-                        order.target.lat_deg, order.target.lon_deg, grid_t[first : last + 1]
-                    )
-                    >= MIN_SUN_ELEVATION_DEG
+                best, cands = _candidate_indices(first, last, i_min)
+                if not cands:
+                    continue  # too short to hold a collection: not counted as access
+                sun = geometry.sun_elevation_deg(
+                    order.target.lat_deg, order.target.lon_deg, grid_t[cands]
                 )
-                picks = _pick_candidates(first, last, i_min, sun_up)
-                any_cand = _pick_candidates(first, last, i_min, np.ones_like(sun_up))
-                daylight = bool(picks) if any_cand else bool(sun_up[first])
-                passes.append(
-                    PassRecord(
-                        sat_id=sat.sat_id,
-                        start_s=float(grid_t[first]),
-                        end_s=float(grid_t[last]),
-                        min_off_nadir_deg=float(off[i_min]),
-                        daylight=daylight,
-                    )
-                )
-                if not picks:
-                    continue
-                los = geometry.line_of_sight(ecef[picks], target)
-                rev_idx = np.searchsorted(times, grid_t[picks], side="right") - 1
+                lit = [i for i, el in zip(cands, sun, strict=True) if el >= MIN_SUN_ELEVATION_DEG]
+                picks = _cap(lit, best) if lit else []
+                emitted: list[float] = []
+                if picks:
+                    los = geometry.line_of_sight(ecef[picks], target)
+                    rev_idx = np.searchsorted(times, grid_t[picks], side="right") - 1
                 for k, i in enumerate(picks):
                     start = float(grid_t[i])
                     opp_id = f"{order.id}:{sat.sat_id}:{int(start)}"
                     if opp_id in seen:
                         continue
                     seen.add(opp_id)
+                    emitted.append(start)
                     opps.append(
                         Opportunity(
                             id=opp_id,
@@ -158,6 +152,16 @@ def order_access(
                             rev=int(eph.rev[s_idx, rev_idx[k]]),
                         )
                     )
+                passes.append(
+                    PassRecord(
+                        sat_id=sat.sat_id,
+                        start_s=float(grid_t[first]),
+                        end_s=float(grid_t[last]),
+                        min_off_nadir_deg=float(off[i_min]),
+                        candidate_starts=tuple(float(grid_t[i]) for i in cands),
+                        daylight_starts=tuple(emitted),
+                    )
+                )
     opps.sort(key=lambda o: (o.start_s, o.sat_id))
     passes.sort(key=lambda p: (p.start_s, p.sat_id))
     return opps, AccessDiagnostics(passes=tuple(passes))
@@ -182,22 +186,37 @@ def as_of(
 ) -> tuple[dict[str, list[Opportunity]], dict[str, AccessDiagnostics]]:
     """Window opportunities and pass records to [now_s, horizon_end_s].
 
-    Opportunities stay if they start at or after now and end by the horizon end, or if
-    their id is the retained one for their order in keep (frozen and past assignments).
-    Pass records stay if they end after now and start before the horizon end. This is the
-    only time filter: every solve, dry run and reason goes through it. Inputs are not
-    modified.
+    A collection start survives if it is at or after now and its collection ends by the
+    horizon end. Opportunities survive the same way, or if their id is the retained one for
+    their order in keep (frozen and past assignments). Each pass keeps only its surviving
+    candidate and daylight starts (the kept opportunity counts as surviving), and a pass
+    with no surviving candidate is dropped. So after windowing an order still has
+    opportunities iff it has a daylight pass. This is the only time filter: every solve,
+    dry run and reason goes through it. Inputs are not modified.
     """
+
+    def live(start: float) -> bool:
+        return start >= now_s and start + COLLECTION_S <= horizon_end_s
+
     out_opps: dict[str, list[Opportunity]] = {}
+    held: dict[str, tuple[str, float]] = {}
     for order_id, items in opps.items():
         kept_id = keep.get(order_id)
-        out_opps[order_id] = [
-            o for o in items if (o.start_s >= now_s and o.end_s <= horizon_end_s) or o.id == kept_id
-        ]
-    out_diags = {
-        order_id: AccessDiagnostics(
-            passes=tuple(p for p in d.passes if p.end_s > now_s and p.start_s < horizon_end_s)
-        )
-        for order_id, d in diags.items()
-    }
+        out_opps[order_id] = []
+        for o in items:
+            if o.id == kept_id:
+                held[order_id] = (o.sat_id, o.start_s)
+            if live(o.start_s) or o.id == kept_id:
+                out_opps[order_id].append(o)
+
+    out_diags: dict[str, AccessDiagnostics] = {}
+    for order_id, d in diags.items():
+        kept = held.get(order_id)
+        passes = []
+        for p in d.passes:
+            cands = tuple(t for t in p.candidate_starts if live(t) or kept == (p.sat_id, t))
+            if cands:
+                lit = tuple(t for t in p.daylight_starts if live(t) or kept == (p.sat_id, t))
+                passes.append(replace(p, candidate_starts=cands, daylight_starts=lit))
+        out_diags[order_id] = AccessDiagnostics(passes=tuple(passes))
     return out_opps, out_diags

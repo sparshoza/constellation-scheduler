@@ -85,16 +85,32 @@ class Opportunity:
 
 @dataclass(frozen=True)
 class PassRecord:
+    """One satellite pass over the target that can hold at least one collection.
+
+    candidate_starts: every collection start the pass offers, day or night.
+    daylight_starts: the starts that became opportunities (sunlit, capped per pass).
+    """
+
     sat_id: str
     start_s: float
     end_s: float
     min_off_nadir_deg: float
-    daylight: bool
+    candidate_starts: tuple[float, ...]
+    daylight_starts: tuple[float, ...]
+
+    @property
+    def daylight(self) -> bool:
+        return bool(self.daylight_starts)
 
 
 @dataclass(frozen=True)
 class AccessDiagnostics:
-    """Per-pass records for one order, kept as records so they can be re-windowed."""
+    """Per-pass records for one order, kept as records so they can be re-windowed.
+
+    Only passes that can hold a collection are recorded: an in-limit stretch too short for
+    one 15 s collection inside the window and horizon is not access at all. So an order has
+    opportunities iff daylight_passes > 0, and daylight_passes <= geometric_passes.
+    """
 
     passes: tuple[PassRecord, ...]
 
