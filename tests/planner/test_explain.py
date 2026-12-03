@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import math
 from dataclasses import replace
 
+import pytest
 from hypothesis import HealthCheck, event, given, settings
 from hypothesis import strategies as st
 
@@ -10,10 +10,7 @@ from planner.explain import check_reason, decide, summary
 from planner.lifecycle import next_status
 from planner.model import (
     AccessDiagnostics,
-    Assignment,
     Decision,
-    Fleet,
-    FleetSat,
     Opportunity,
     OrderSpec,
     OrderState,
@@ -21,102 +18,23 @@ from planner.model import (
     Reason,
     SolveInput,
     SolveResult,
-    Target,
 )
 from planner.params import COLLECTION_S
 from planner.solve_cpsat import solve_cpsat
-from tests.planner.strategies import BASE_S, SATS, opportunities_for, solve_inputs
-
-DAY0 = 1_796_256_000.0  # Thu 2026-12-03 00:00 UTC
-NOW = DAY0 + 13 * 3600.0  # Thu 13:00 UTC
-
-FLEET = Fleet(
-    sats=tuple(FleetSat(f"SAT-{k:02d}", 90000 + k, f"TEST {k}", {}) for k in range(1, 13)),
-    epoch_s=DAY0,
-    source="test",
+from tests.planner._reasons_helpers import (
+    FLEET,
+    at,
+    dark,
+    diags_for,
+    lit,
+    make_inp,
+    opp,
+    order,
+    result_of,
+    run,
+    submitted,
 )
-
-
-def at(h: int, m: int, s: float = 0.0, day: int = 0) -> float:
-    return DAY0 + day * 86400.0 + h * 3600.0 + m * 60.0 + s
-
-
-def _los(deg: float) -> tuple[float, float, float]:
-    r = math.radians(deg)
-    return (math.sin(r), 0.0, math.cos(r))
-
-
-def opp(order_id, start, sat="SAT-07", k=0, deg=12.0, rev=0, look=0.0) -> Opportunity:
-    return Opportunity(
-        id=f"{order_id}-{k}",
-        order_id=order_id,
-        sat_id=sat,
-        start_s=start,
-        end_s=start + COLLECTION_S,
-        off_nadir_deg=deg,
-        los=_los(look),
-        rev=rev,
-    )
-
-
-def order(oid, priority=3, max_off=30.0) -> OrderSpec:
-    return OrderSpec(oid, oid, Target(0.0, 0.0), DAY0, DAY0 + 3 * 86400.0, priority, max_off)
-
-
-def make_inp(orders, opps, previous=None, frozen=None, now=NOW) -> SolveInput:
-    by_order: dict[str, list[Opportunity]] = {o.id: [] for o in orders}
-    for o in opps:
-        by_order[o.order_id].append(o)
-    return SolveInput(orders, by_order, previous or {}, frozen or set(), now)
-
-
-def result_of(inp: SolveInput, chosen: list[Opportunity], solve_ms=1800.0) -> SolveResult:
-    values = {o.id: o.value for o in inp.orders}
-    assignments = {
-        o.order_id: Assignment(o.order_id, o.id, o.sat_id, o.start_s, o.end_s, o.off_nadir_deg)
-        for o in chosen
-    }
-    value = sum(values[k] for k in assignments)
-    return SolveResult("CPSAT", "OPTIMAL", assignments, value, 2 * value, 2.0 * value, solve_ms)
-
-
-def lit(opps: list[Opportunity]) -> AccessDiagnostics:
-    """One sunlit pass per opportunity."""
-    return AccessDiagnostics(
-        tuple(
-            PassRecord(o.sat_id, o.start_s, o.end_s, o.off_nadir_deg, (o.start_s,), (o.start_s,))
-            for o in opps
-        )
-    )
-
-
-def dark(n: int, start: float = DAY0) -> AccessDiagnostics:
-    return AccessDiagnostics(
-        tuple(
-            PassRecord("SAT-01", start + 6000.0 * k, start + 6000.0 * k + 60.0, 20.0, (start,), ())
-            for k in range(n)
-        )
-    )
-
-
-def diags_for(inp: SolveInput, **overrides: AccessDiagnostics) -> dict[str, AccessDiagnostics]:
-    out = {o.id: lit(inp.opportunities.get(o.id, [])) for o in inp.orders}
-    out.update(overrides)
-    return out
-
-
-def run(inp, states, chosen, diags=None) -> tuple[dict[str, Decision], SolveResult]:
-    res = result_of(inp, chosen)
-    diags = diags if diags is not None else diags_for(inp)
-    out = decide(inp, states, res, diags, FLEET)
-    for d in out.values():
-        assert check_reason(d, inp, res, diags) == [], d
-    return out, res
-
-
-def submitted(*ids: str) -> dict[str, OrderState]:
-    return {i: OrderState(i, "SUBMITTED", None, None) for i in ids}
-
+from tests.planner.strategies import BASE_S, SATS, opportunities_for, solve_inputs
 
 # One test per reason code ------------------------------------------------------------------
 
@@ -176,7 +94,7 @@ def test_frozen_collection_already_started():
 def test_moved_by_order():
     old0 = opp("ORD-090", at(14, 2), k=0)
     old1 = opp("ORD-090", at(16, 40), sat="SAT-02", k=1, rev=1)
-    new = opp("ORD-201", at(14, 2, 5))
+    new = opp("ORD-201", at(14, 1, 50))  # ends 14:02:05, 10 s settle: clashes with 14:02
     inp = make_inp(
         [order("ORD-090", 1), order("ORD-201", 5)], [old0, old1, new], {"ORD-090": old0.id}
     )
@@ -198,9 +116,11 @@ def test_moved_by_order():
         "blocker_order_id": "ORD-201",
         "blocker_priority": 5,
         "blocker_kind": "conflict",
+        "blocker_start_s": new.start_s,
     }
     assert d.reason.text == (
-        "Moved to SAT-02 at 16:40 UTC: ORD-201 (priority 5) now uses the 14:02 slot on SAT-07."
+        "Moved to SAT-02 at 16:40 UTC: ORD-201 (priority 5) now collects on SAT-07 at "
+        "14:01 UTC, too close to the 14:02 slot."
     )
     assert out["ORD-201"].reason.code == "SCHEDULED"
     # Claiming the old slot was free while ORD-201 holds it is caught.
@@ -309,9 +229,9 @@ def test_rejected_taken():
     # (priority 4) and ORD-117 (priority 2); the other is held by ORD-119.
     best = opp("X", at(9, 12, day=1), sat="SAT-03", k=0, deg=4.0)
     other = opp("X", at(11, 0), sat="SAT-05", k=1, deg=20.0)
-    b118 = opp("ORD-118", at(9, 12, 10, day=1), sat="SAT-03")
+    b118 = opp("ORD-118", at(9, 11, 50, day=1), sat="SAT-03")
     # ORD-117 clashes with X-0 (20 s apart) but not with ORD-118 (30 s apart).
-    b117 = opp("ORD-117", at(9, 11, 40, day=1), sat="SAT-03")
+    b117 = opp("ORD-117", at(9, 12, 20, day=1), sat="SAT-03")
     b119 = opp("ORD-119", at(11, 0, 5), sat="SAT-05")
     orders = [order("X", 3), order("ORD-118", 4), order("ORD-117", 2), order("ORD-119", 1)]
     inp = make_inp(orders, [best, other, b118, b119, b117])
@@ -322,8 +242,20 @@ def test_rejected_taken():
     assert d.reason.facts == {
         "slots": 2,
         "blockers": [
-            {"opportunity_id": "X-1", "order_id": "ORD-119", "priority": 1, "kind": "conflict"},
-            {"opportunity_id": "X-0", "order_id": "ORD-118", "priority": 4, "kind": "conflict"},
+            {
+                "opportunity_id": "X-1",
+                "order_id": "ORD-119",
+                "priority": 1,
+                "kind": "conflict",
+                "start_s": b119.start_s,
+            },
+            {
+                "opportunity_id": "X-0",
+                "order_id": "ORD-118",
+                "priority": 4,
+                "kind": "conflict",
+                "start_s": b118.start_s,
+            },
         ],
         "best_opportunity_id": "X-0",
         "best_sat_id": "SAT-03",
@@ -331,10 +263,22 @@ def test_rejected_taken():
         "best_blocker_order_id": "ORD-118",
         "best_blocker_priority": 4,
         "best_blocker_kind": "conflict",
+        "best_blocker_start_s": b118.start_s,
     }
     assert d.reason.text == (
         "Rejected: all 2 slots are taken. The best one, SAT-03 at Fri 09:12 UTC, "
-        "went to ORD-118 (priority 4)."
+        "is too close to ORD-118 (priority 4) at Fri 09:11 UTC."
+    )
+
+
+def test_rejected_taken_single_slot_clash():
+    x = opp("X", at(9, 12), sat="SAT-03")
+    b = opp("ORD-118", at(9, 11, 50), sat="SAT-03")
+    inp = make_inp([order("X", 3), order("ORD-118", 4)], [x, b])
+    out, _ = run(inp, submitted("X", "ORD-118"), [b])
+    assert out["X"].reason.text == (
+        "Rejected: the only slot, SAT-03 at 09:12 UTC, is too close to ORD-118 (priority 4) "
+        "at 09:11 UTC."
     )
 
 
@@ -353,7 +297,7 @@ def test_rejected_taken_single_slot_on_full_orbit():
 
 def test_bumped():
     a0 = opp("A", at(14, 2))
-    new = opp("ORD-201", at(14, 2, 5))
+    new = opp("ORD-201", at(14, 1, 50))
     inp = make_inp([order("A", 1), order("ORD-201", 5)], [a0, new], {"A": a0.id})
     states = {
         "A": OrderState("A", "SCHEDULED", a0.id, Reason("SCHEDULED", {}, "x")),
@@ -370,9 +314,11 @@ def test_bumped():
         "blocker_order_id": "ORD-201",
         "blocker_priority": 5,
         "blocker_kind": "conflict",
+        "blocker_start_s": new.start_s,
     }
     assert d.reason.text == (
-        "Bumped: ORD-201 (priority 5) took the SAT-07 14:02 slot and no other pass fits."
+        "Bumped: ORD-201 (priority 5) now collects on SAT-07 at 14:01 UTC, too close to the "
+        "14:02 slot, and no other pass fits."
     )
 
 
@@ -417,6 +363,31 @@ def test_stay_put_keeps_reason_and_is_unchanged():
         inp, {"A": OrderState("A", "SCHEDULED", a.id, old)}, result_of(inp, [a]), {}, FLEET
     )
     assert out["A"] == Decision("A", "SCHEDULED", "A-0", old, False)
+
+
+def test_diagnostics_must_agree_with_opportunities():
+    # Slots exist but the diagnostics say no access, or every pass is dark: refuse, never write
+    # NO_ACCESS or DARK while slots exist.
+    a0 = opp("A", at(14, 2))
+    b0 = opp("B", at(14, 2, 5))
+    inp = make_inp([order("A", 1), order("B", 5)], [a0, b0])
+    res = result_of(inp, [b0])
+    for diag in (AccessDiagnostics(()), dark(2)):
+        diags = diags_for(inp, A=diag)
+        with pytest.raises(ValueError, match="sunlit passes"):
+            decide(inp, submitted("A", "B"), res, diags, FLEET)
+    # The other way: a sunlit pass but no slot.
+    inp = make_inp([order("A")], [])
+    with pytest.raises(ValueError, match="sunlit passes"):
+        decide(inp, submitted("A"), result_of(inp, []), {"A": lit([a0])}, FLEET)
+
+
+def test_greedy_result_never_sets_status():
+    a = opp("A", at(14, 2))
+    inp = make_inp([order("A")], [a])
+    res = replace(result_of(inp, [a]), solver="GREEDY", status="FEASIBLE")
+    with pytest.raises(ValueError, match="CP-SAT"):
+        decide(inp, submitted("A"), res, diags_for(inp), FLEET)
 
 
 # check_reason is a real oracle -------------------------------------------------------------
@@ -630,6 +601,8 @@ def test_every_order_has_a_true_reason(scenario, data):
         if prev.status != "REJECTED":
             new_opp = res2.assignments[oid].opportunity_id if oid in res2.assignments else None
             assert d.status == next_status(prev.status, prev.opportunity_id, new_opp)
+        if oid in inp2.frozen:
+            assert d.reason.code == "FROZEN", (oid, d)
         # A reason is checked against the plan that issued it (spec 7.8): a carried-over reason
         # against solve 1, a new one (including a FROZEN replacement) against solve 2.
         carried = oid in dec1 and d.reason == dec1[oid].reason

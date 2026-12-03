@@ -5,7 +5,7 @@ import pytest
 from planner.explain import decide
 from planner.lifecycle import next_status
 from planner.model import AccessDiagnostics, OrderState, Reason, SolveInput, SolveResult
-from tests.planner.test_explain import FLEET, NOW, at, opp, order, result_of
+from tests.planner._reasons_helpers import FLEET, NOW, at, opp, order, result_of
 
 
 @pytest.mark.parametrize(

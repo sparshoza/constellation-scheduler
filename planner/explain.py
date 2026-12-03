@@ -87,7 +87,8 @@ def render(code: str, facts: dict, now_s: float) -> str:
         blk, prio = f["blocker_order_id"], f["blocker_priority"]
         if f["blocker_kind"] == "conflict":
             return (
-                f"{head}{blk} (priority {prio}) now uses the {slot} slot on {f['previous_sat_id']}."
+                f"{head}{blk} (priority {prio}) now collects on {f['previous_sat_id']} at "
+                f"{_clock(f['blocker_start_s'], now_s)} UTC, too close to the {slot} slot."
             )
         return (
             f"{head}the {f['previous_sat_id']} orbit holding the {slot} slot is full "
@@ -105,7 +106,8 @@ def render(code: str, facts: dict, now_s: float) -> str:
         where = f"{f['best_sat_id']} at {_clock(f['best_start_s'], now_s)} UTC"
         blk, prio = f["best_blocker_order_id"], f["best_blocker_priority"]
         if f["best_blocker_kind"] == "conflict":
-            tail = f"went to {blk} (priority {prio})"
+            when = _clock(f["best_blocker_start_s"], now_s)
+            tail = f"is too close to {blk} (priority {prio}) at {when} UTC"
         else:
             tail = f"is on a full orbit ({blk}, priority {prio})"
         if f["slots"] == 1:
@@ -115,9 +117,10 @@ def render(code: str, facts: dict, now_s: float) -> str:
         sat, slot = f["previous_sat_id"], _clock(f["previous_start_s"], now_s)
         blk, prio = f["blocker_order_id"], f["blocker_priority"]
         if f["blocker_kind"] == "conflict":
+            when = _clock(f["blocker_start_s"], now_s)
             return (
-                f"Bumped: {blk} (priority {prio}) took the {sat} {slot} slot "
-                "and no other pass fits."
+                f"Bumped: {blk} (priority {prio}) now collects on {sat} at {when} UTC, "
+                f"too close to the {slot} slot, and no other pass fits."
             )
         return (
             f"Bumped: the {sat} orbit holding the {slot} slot is full ({blk}, priority {prio}) "
@@ -141,8 +144,14 @@ def _prev_facts(p: Opportunity, sat_id: str) -> dict:
     }
 
 
-def _blocker_facts(blk: str, kind: str, orders: dict[str, OrderSpec]) -> dict:
-    return {"blocker_order_id": blk, "blocker_priority": orders[blk].priority, "blocker_kind": kind}
+def _blocker_facts(blk: str, kind: str, start_s: float, orders: dict[str, OrderSpec]) -> dict:
+    """The named blocker; start_s is the start of the blocker's own collection."""
+    return {
+        "blocker_order_id": blk,
+        "blocker_priority": orders[blk].priority,
+        "blocker_kind": kind,
+        "blocker_start_s": start_s,
+    }
 
 
 def _rank(orders: dict[str, OrderSpec]):
@@ -160,12 +169,12 @@ def _best(opps: list[Opportunity]) -> Opportunity:
 
 def _taken_facts(
     opps: list[Opportunity],
-    blocker_of: dict[str, tuple[str, str]],
+    blocker_of: dict[str, tuple[str, str, float]],
     orders: dict[str, OrderSpec],
     sat_id: str,
 ) -> dict:
     best = _best(opps)
-    b_id, b_kind = blocker_of[best.id]
+    b_id, b_kind, b_start = blocker_of[best.id]
     return {
         "slots": len(opps),
         "blockers": [
@@ -174,6 +183,7 @@ def _taken_facts(
                 "order_id": blocker_of[p.id][0],
                 "priority": orders[blocker_of[p.id][0]].priority,
                 "kind": blocker_of[p.id][1],
+                "start_s": blocker_of[p.id][2],
             }
             for p in _by_time(opps)
         ],
@@ -183,6 +193,7 @@ def _taken_facts(
         "best_blocker_order_id": b_id,
         "best_blocker_priority": orders[b_id].priority,
         "best_blocker_kind": b_kind,
+        "best_blocker_start_s": b_start,
     }
 
 
@@ -216,16 +227,18 @@ class _Plan:
     def sat(self, sat_id: str) -> str:
         return self.fleet.by_id(sat_id).sat_id
 
-    def blocker(self, p: Opportunity, order_id: str) -> tuple[str, str] | None:
-        """(order id, kind) of the highest-value blocker of p, or None when p is free."""
+    def blocker(self, p: Opportunity, order_id: str) -> tuple[str, str, float] | None:
+        """(order id, kind, its collection start) of the highest-value blocker of p, or None
+        when p is free."""
         placement = self._placement(order_id) if order_id in self.assigned else self.full
         ids = [b for b in placement.blockers(p) if b != order_id]
         if not ids:
             return None
         blk = min(ids, key=_rank(self.orders))
-        return blk, "conflict" if in_conflict(p, self.assigned[blk]) else "rev_full"
+        q = self.assigned[blk]
+        return blk, "conflict" if in_conflict(p, q) else "rev_full", q.start_s
 
-    def all_blocked(self, order_id: str) -> dict[str, tuple[str, str]]:
+    def all_blocked(self, order_id: str) -> dict[str, tuple[str, str, float]]:
         """Blocker per opportunity of the order; raises if one is free (result not maximal)."""
         out = {}
         for p in self.inp.opportunities.get(order_id, []):
@@ -241,6 +254,12 @@ class _Plan:
 def _rejection(plan: _Plan, order_id: str, diag: AccessDiagnostics, prev_id: str | None) -> Reason:
     extra = {"previous_opportunity_id": prev_id} if prev_id is not None else {}
     now = plan.inp.now_s
+    opps = plan.inp.opportunities.get(order_id, [])
+    if bool(opps) != (diag.daylight_passes > 0):
+        raise ValueError(
+            f"{order_id}: {len(opps)} opportunities but {diag.daylight_passes} sunlit passes; "
+            "opportunities and diagnostics must come from the same as_of window"
+        )
     if diag.geometric_passes == 0:
         limit = plan.orders[order_id].max_off_nadir_deg
         facts = {"max_off_nadir_deg": limit, "geometric_passes": 0, **extra}
@@ -248,9 +267,6 @@ def _rejection(plan: _Plan, order_id: str, diag: AccessDiagnostics, prev_id: str
     if diag.daylight_passes == 0:
         facts = {"geometric_passes": diag.geometric_passes, "daylight_passes": 0, **extra}
         return Reason("REJECTED_DARK", facts, render("REJECTED_DARK", facts, now))
-    opps = plan.inp.opportunities.get(order_id, [])
-    if not opps:
-        raise ValueError(f"{order_id}: diagnostics show a sunlit pass but there is no opportunity")
     blocked = plan.all_blocked(order_id)
     facts = {**_taken_facts(opps, blocked, plan.orders, plan.sat(_best(opps).sat_id)), **extra}
     return Reason("REJECTED_TAKEN", facts, render("REJECTED_TAKEN", facts, now))
@@ -333,7 +349,10 @@ def decide(
     fleet: Fleet,
 ) -> dict[str, Decision]:
     """Status and reason for every order in states (and any order of inp not in states, which
-    counts as SUBMITTED). REJECTED orders pass through unchanged."""
+    counts as SUBMITTED). REJECTED orders pass through unchanged. Only CP-SAT runs set
+    statuses (spec 7.7), so a greedy result is refused."""
+    if result.solver != "CPSAT":
+        raise ValueError(f"only CP-SAT results set statuses, got {result.solver}")
     plan = _Plan(inp, result, fleet)
     ids = list(states) + [o.id for o in inp.orders if o.id not in states]
     out: dict[str, Decision] = {}
@@ -347,7 +366,11 @@ def decide(
 
 
 def _oracle(p: Opportunity, order_id: str, others: list[Opportunity]) -> dict[str, str]:
-    """Blocker order id -> kind for p, recomputed with plain loops (independent of Placement)."""
+    """Blocker order id -> kind for p, recomputed with plain loops (independent of Placement).
+
+    Independent of decide for the blocker and condition logic only: rendering, fact builders,
+    _rank and in_conflict itself are shared with decide.
+    """
     same_rev = {q.order_id for q in others if (q.sat_id, q.rev) == (p.sat_id, p.rev)}
     full = len(same_rev) >= MAX_PER_REV
     out: dict[str, str] = {}
@@ -399,9 +422,11 @@ def check_reason(
     def blockers(p: Opportunity) -> dict[str, str]:
         return _oracle(p, oid, others)
 
-    def named(blk: dict[str, str]) -> tuple[str, str]:
+    start_of = {q.order_id: q.start_s for q in others}
+
+    def named(blk: dict[str, str]) -> tuple[str, str, float]:
         b = min(blk, key=_rank(orders))
-        return b, blk[b]
+        return b, blk[b], start_of[b]
 
     if r.code in _ASSIGNED:
         if a is None:
@@ -447,11 +472,11 @@ def check_reason(
         elif not blk:
             errs.append(f"{oid}: MOVED_BY_ORDER but no order holds the old slot")
         else:
-            b, kind = named(blk)
+            named_blk = named(blk)
             expected = {
                 **_slot_facts(p, p.sat_id),
                 **_prev_facts(prev, prev.sat_id),
-                **_blocker_facts(b, kind, orders),
+                **_blocker_facts(*named_blk, orders),
             }
     else:
         extra = {"previous_opportunity_id": prev_id} if prev_id is not None else {}
@@ -467,8 +492,8 @@ def check_reason(
             free = [q.id for q in own if not blockers(q)]
             if free:
                 errs.append(f"{oid}: BUMPED says no other pass fits but {free} are free")
-            b, kind = named(blk)
-            expected = {**_prev_facts(prev, prev.sat_id), **_blocker_facts(b, kind, orders)}
+            named_blk = named(blk)
+            expected = {**_prev_facts(prev, prev.sat_id), **_blocker_facts(*named_blk, orders)}
         elif diag is None or oid not in orders:
             return [*errs, f"{oid}: {code} without the order or its diagnostics"]
         elif code == "REJECTED_NO_ACCESS":
