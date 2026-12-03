@@ -160,3 +160,36 @@ class SolveResult:
     objective: int | None
     best_bound: float | None
     solve_ms: float
+
+
+Status = Literal["SUBMITTED", "SCHEDULED", "MOVED", "REJECTED"]
+
+
+@dataclass(frozen=True)
+class Reason:
+    """Why an order has its status: a code, plain JSON facts, and the sentence shown to users."""
+
+    code: str
+    facts: dict
+    text: str
+
+
+@dataclass(frozen=True)
+class OrderState:
+    """An order's status before a solve. opportunity_id is its slot in the previous plan."""
+
+    order_id: str
+    status: Status
+    opportunity_id: str | None
+    reason: Reason | None
+
+
+@dataclass(frozen=True)
+class Decision:
+    """An order's status after a solve. changed is True iff its status or slot changed."""
+
+    order_id: str
+    status: Status
+    opportunity_id: str | None
+    reason: Reason
+    changed: bool
