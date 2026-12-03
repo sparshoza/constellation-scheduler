@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 
@@ -121,3 +122,41 @@ class AccessDiagnostics:
     @property
     def daylight_passes(self) -> int:
         return sum(1 for p in self.passes if p.daylight)
+
+
+@dataclass(frozen=True)
+class Assignment:
+    """One order placed on one opportunity."""
+
+    order_id: str
+    opportunity_id: str
+    sat_id: str
+    start_s: float
+    end_s: float
+    off_nadir_deg: float
+
+
+@dataclass(frozen=True)
+class SolveInput:
+    """Everything a solver needs.
+
+    previous maps order id to the previous opportunity id for orders currently scheduled or
+    moved. frozen holds the order ids whose previous start is inside the frozen window.
+    """
+
+    orders: list[OrderSpec]
+    opportunities: dict[str, list[Opportunity]]
+    previous: dict[str, str]
+    frozen: set[str]
+    now_s: float
+
+
+@dataclass(frozen=True)
+class SolveResult:
+    solver: Literal["CPSAT", "GREEDY"]
+    status: str
+    assignments: dict[str, Assignment]
+    value: int
+    objective: int | None
+    best_bound: float | None
+    solve_ms: float
