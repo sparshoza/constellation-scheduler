@@ -18,6 +18,8 @@ describe("OrderDetail", () => {
     renderWithClient(<OrderDetail orderId="ord-1" />);
 
     expect(await screen.findByRole("heading", { name: "Harbour survey" })).toBeInTheDocument();
+    // Reasons name other orders by id, so the id shows beside the name.
+    expect(screen.getByText("ord-1", { selector: "[data-order-id-label]" })).toBeInTheDocument();
     expect(screen.getByText("Scheduled on SAT-02 at 14:02 UTC, 12° off-nadir.")).toBeInTheDocument();
     expect(screen.getByText("Scheduled", { selector: "[data-status-label]" })).toBeInTheDocument();
     expect(await screen.findByText("orbit: TEST ORBIT B, NORAD 90002")).toBeInTheDocument();

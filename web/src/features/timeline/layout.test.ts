@@ -77,6 +77,23 @@ describe("layoutBars", () => {
     expect(bars).toEqual([]);
   });
 
+  it("lays out against a zoomed and panned window", () => {
+    // 6 h from 02:00 over 600 px: 100 px per hour.
+    const start = Date.parse("2026-12-04T02:00:00Z");
+    const bars = layoutBars(
+      [
+        placed("in", "SAT-01", "2026-12-04T05:30:00Z", "2026-12-04T05:30:15Z"),
+        placed("early", "SAT-01", "2026-12-04T01:00:00Z", "2026-12-04T01:00:15Z"),
+        placed("late", "SAT-02", "2026-12-04T08:00:00Z", "2026-12-04T08:00:15Z"),
+      ],
+      sats,
+      start,
+      start + 6 * 3_600_000,
+      600,
+    );
+    expect(bars).toEqual([{ orderId: "in", satId: "SAT-01", x: 350, w: 3, row: 0, status: "SCHEDULED" }]);
+  });
+
   it("returns nothing for an empty view or width", () => {
     const one = [placed("o-1", "SAT-01", "2026-12-04T02:00:00Z", "2026-12-04T03:00:00Z")];
     expect(layoutBars(one, sats, viewStart, viewStart, 1000)).toEqual([]);

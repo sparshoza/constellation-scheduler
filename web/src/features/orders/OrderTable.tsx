@@ -80,6 +80,8 @@ export function OrderTable() {
                   >
                     {order.name}
                   </button>
+                  {/* Reasons name other orders by id, so the id sits under the name. */}
+                  <div className="text-xs text-muted">{order.id}</div>
                 </td>
                 <td className="px-3 py-2">{order.priority}</td>
                 <td className="px-3 py-2">

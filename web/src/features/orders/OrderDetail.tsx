@@ -50,9 +50,14 @@ export function OrderDetail({ orderId }: { orderId: string | null }) {
   return (
     <article aria-labelledby="order-title" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h3 id="order-title" className="text-[length:var(--fs-figure)] font-medium">
-          {order.name}
-        </h3>
+        <div className="flex flex-col">
+          <h3 id="order-title" className="text-[length:var(--fs-figure)] font-medium">
+            {order.name}
+          </h3>
+          <span data-order-id-label className="text-xs text-muted">
+            {order.id}
+          </span>
+        </div>
         <StatusTag status={order.status} reasonCode={order.reason?.code} />
       </div>
       {order.reason ? (

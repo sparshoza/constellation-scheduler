@@ -1,13 +1,12 @@
-import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { STATUS } from "@/app/status";
-import { formatUtc } from "@/app/format";
 import { Button } from "@/components/ui/button";
 import { selectOrder, selectSat, useSelection } from "@/state/selection";
 import { useFleet, useOrders } from "@/features/orders/queries";
 import { isArrowKey, layoutBars, nextBar, type Bar, type PlacedOrder } from "./layout";
+import { HOUR_MS, ZOOM_STEPS_H, clampView, dayHour, describeView, panStepH, panView, revealSlot, zoomView, type View } from "./view";
 
-const HOUR_MS = 3_600_000;
-const VIEW_H = 72;
+const HORIZON_H = 72;
 const LABEL_W = 56;
 const ROW_H = 14;
 const BAR_H = 8;
@@ -15,12 +14,23 @@ const AXIS_H = 20;
 const HIT_W = 11;
 const TICK_LABEL_W = 60;
 
-const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+/** Hours between axis ticks, so a view shows about six to twelve of them. */
+function tickStepH(spanH: number): number {
+  if (spanH <= 6) return 1;
+  if (spanH <= 12) return 2;
+  if (spanH <= 24) return 3;
+  return 6;
+}
 
-/** "Thu 06:00" in UTC, for axis ticks. */
-function tickLabel(t: number): string {
-  const d = new Date(t);
-  return `${DAYS[d.getUTCDay()]} ${String(d.getUTCHours()).padStart(2, "0")}:00`;
+/** The current UTC hour, rechecked every minute so the horizon follows the clock in a tab left open. */
+function useCurrentHour(): number {
+  const hour = () => Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
+  const [current, setCurrent] = useState(hour);
+  useEffect(() => {
+    const timer = window.setInterval(() => setCurrent(hour()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return current;
 }
 
 function prefersReducedMotion(): boolean {
@@ -75,8 +85,13 @@ export function Timeline() {
   const { selectedOrderId, selectedSatId } = useSelection();
   const [box, width] = useWidth<HTMLDivElement>();
   const svg = useRef<SVGSVGElement>(null);
-  const [viewStart] = useState(() => Math.floor(Date.now() / HOUR_MS) * HOUR_MS);
-  const viewEnd = viewStart + VIEW_H * HOUR_MS;
+  const horizonStart = useCurrentHour();
+  const horizon = useMemo(() => ({ start: horizonStart, end: horizonStart + HORIZON_H * HOUR_MS }), [horizonStart]);
+  const [chosenView, setView] = useState<View>({ start: horizonStart, spanH: HORIZON_H });
+  // Derived on every render, so a view left behind by the moving horizon is pulled back inside it.
+  const view = clampView(chosenView, horizon);
+  const viewStart = view.start;
+  const viewEnd = view.start + view.spanH * HOUR_MS;
 
   const sats = useMemo(() => (fleet.data?.fleet ?? []).map((s) => s.satId).sort(), [fleet.data]);
   const ordersById = useMemo(() => new Map((orders.data?.orders ?? []).map((o) => [o.id, o])), [orders.data]);
@@ -91,11 +106,32 @@ export function Timeline() {
   const bars = useMemo(() => layoutBars(placed, sats, viewStart, viewEnd, plotW), [placed, sats, viewStart, viewEnd, plotW]);
   useMoveAnimation(svg, bars, orders.dataUpdatedAt);
 
+  // An order selected elsewhere (the table, later the map) that lies outside the view pans the view
+  // to it. Adjusted during render when the selection changes, rather than in an effect.
+  const [revealed, setRevealed] = useState<string | null>(null);
+  if (selectedOrderId !== revealed) {
+    setRevealed(selectedOrderId);
+    const slot = selectedOrderId ? ordersById.get(selectedOrderId)?.assignment : null;
+    if (slot) setView(revealSlot(view, horizon, Date.parse(slot.start), Date.parse(slot.end)));
+  }
+
+  const zoom = (direction: "in" | "out") => setView(zoomView(view, horizon, direction));
+  const pan = (steps: number) => setView(panView(view, horizon, steps * panStepH(view.spanH)));
+  const atEarliest = viewStart <= horizon.start;
+  const atLatest = viewEnd >= horizon.end;
+
   const onKeyDown = (event: KeyboardEvent<SVGSVGElement>) => {
-    if (!isArrowKey(event.key)) return;
-    event.preventDefault();
-    const next = nextBar(bars, bars.find((b) => b.orderId === selectedOrderId), event.key);
-    if (next) selectOrder(next.orderId, next.satId);
+    const key = event.key;
+    let handled = true;
+    if (key === "+" || key === "=") zoom("in");
+    else if (key === "-" || key === "_") zoom("out");
+    else if (key === "[" || (event.shiftKey && key === "ArrowLeft")) pan(-1);
+    else if (key === "]" || (event.shiftKey && key === "ArrowRight")) pan(1);
+    else if (isArrowKey(key) && !event.shiftKey) {
+      const next = nextBar(bars, bars.find((b) => b.orderId === selectedOrderId), key);
+      if (next) selectOrder(next.orderId, next.satId);
+    } else handled = false;
+    if (handled) event.preventDefault();
   };
 
   let body;
@@ -114,23 +150,44 @@ export function Timeline() {
   }
 
   const height = AXIS_H + sats.length * ROW_H;
+  const step = tickStepH(view.spanH) * HOUR_MS;
   const ticks = [];
-  for (let t = viewStart + (6 - (new Date(viewStart).getUTCHours() % 6)) * HOUR_MS; t < viewEnd; t += 6 * HOUR_MS) ticks.push(t);
+  for (let t = Math.floor(viewStart / step) * step + step; t < viewEnd; t += step) ticks.push(t);
   const xOf = (t: number) => LABEL_W + ((t - viewStart) / (viewEnd - viewStart)) * plotW;
 
   return (
     <div ref={box} className="min-w-0">
       {body ?? (
         <>
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <p data-testid="timeline-range" aria-live="polite">
+              {describeView(view)}
+            </p>
+            <div className="flex flex-wrap gap-1">
+              <Button size="sm" variant="ghost" disabled={atEarliest} onClick={() => pan(-1)}>
+                Earlier
+              </Button>
+              <Button size="sm" variant="ghost" disabled={atLatest} onClick={() => pan(1)}>
+                Later
+              </Button>
+              <Button size="sm" disabled={view.spanH === ZOOM_STEPS_H[0]} onClick={() => zoom("in")}>
+                Zoom in
+              </Button>
+              <Button size="sm" disabled={view.spanH === HORIZON_H} onClick={() => zoom("out")}>
+                Zoom out
+              </Button>
+            </div>
+          </div>
           <p id="timeline-keys" className="sr-only">
-            Arrow keys move between collections. The selected order shows in the order detail.
+            Arrow keys move between collections. Plus and minus zoom. The bracket keys, or Shift with the
+            left and right arrows, move the view by hours. The selected order shows in the order detail.
           </p>
           <svg
             ref={svg}
             width={width}
             height={height}
             role="group"
-            aria-label={`Collections from ${formatUtc(new Date(viewStart).toISOString())} for ${VIEW_H} hours`}
+            aria-label={`Collections, ${describeView(view)}`}
             aria-describedby="timeline-keys"
             tabIndex={0}
             onKeyDown={onKeyDown}
@@ -147,7 +204,7 @@ export function Timeline() {
                 <line x1={xOf(t)} x2={xOf(t)} y1={AXIS_H - 4} y2={height} stroke="var(--rule)" />
                 {xOf(t) + TICK_LABEL_W <= width && (
                   <text x={xOf(t) + 3} y={12} style={{ fontSize: "var(--fs-small)" }} fill="var(--muted)">
-                    {tickLabel(t)}
+                    {dayHour(t)}
                   </text>
                 )}
               </g>
@@ -176,7 +233,7 @@ export function Timeline() {
                   onClick={() => selectOrder(bar.orderId, bar.satId)}
                   className="cursor-pointer"
                 >
-                  <title>{`${order?.name ?? bar.orderId}: ${style.label} on ${bar.satId}`}</title>
+                  <title>{`${order?.name ?? bar.orderId} (${bar.orderId}): ${style.label} on ${bar.satId}`}</title>
                   {/* A 3 px bar is too thin to hit; a wider transparent target sits under it. */}
                   <rect
                     x={LABEL_W + bar.x + bar.w / 2 - HIT_W / 2}

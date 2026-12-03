@@ -32,4 +32,16 @@ test("schedule, read every reason, then add a rush order that moves or bumps wor
   // The table refetches after the run; wait for the new statuses to arrive.
   const changed = table.locator("tbody [data-status-label]").filter({ hasText: /^(Moved|Bumped)$/ });
   await expect(changed.first()).toBeVisible();
+
+  // The rush order has its own row with a reason, whatever the preset day.
+  const rush = table.locator('tbody tr[data-order-id^="RUSH-"]');
+  await expect(rush).toHaveCount(1);
+  await expect(rush).not.toHaveAttribute("data-reason-code", "");
+
+  // Every order id a reason quotes is an id shown in the table.
+  const ids = new Set(await table.locator("tbody tr").evaluateAll((trs) => trs.map((tr) => tr.getAttribute("data-order-id"))));
+  const quoted = (await table.locator("tbody td[data-reason]").allInnerTexts()).flatMap((text) => text.match(/\b(?:ORD|RUSH)-\d+\b/g) ?? []);
+  expect(quoted.length).toBeGreaterThan(0);
+  for (const id of quoted) expect(ids.has(id)).toBe(true);
+  await expect(table.getByText(quoted[0] ?? "", { exact: true }).first()).toBeVisible();
 });
