@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from planner.capacity import CapacityBucket, capacity
+from planner.capacity import CapacityBucket, FleetDay, capacity, fleet_daily
 from planner.model import Assignment, Ephemeris, Fleet, FleetSat
 from planner.params import COLLECTION_S, MAX_PER_REV
 from tests.planner import preset
@@ -91,3 +91,20 @@ def test_fixture_fleet_daily_limit_matches_mean_motion():
         revs_per_day = float(sat.omm["MEAN_MOTION"])
         # Four 6 h buckets, each rounded down: at most 4 slots lost to rounding.
         assert MAX_PER_REV * revs_per_day - 4 - 1 <= total <= MAX_PER_REV * revs_per_day + 1
+
+
+def test_fleet_daily_prorates_the_whole_day_once():
+    # Two satellites, 14.4 revolutions each in a day: 28.8 * 6 = 172.8 -> 172. Summing the
+    # floored 6 h buckets would give 4 * 21 * 2 = 168.
+    eph = _eph([3000.0, 0.0], hours=30.0)
+    assignments = [
+        _a("A", "SAT-01", T0 + 100.0),
+        _a("B", "SAT-02", T0 + 86399.0),
+        _a("C", "SAT-02", T0 + 86400.0),
+    ]
+    days = fleet_daily(assignments, eph, _fleet(2), T0, T0 + 30 * 3600.0)
+    assert days[0] == FleetDay(T0, T0 + 86400.0, planned=2, limit=172)
+    buckets = capacity(assignments, eph, _fleet(2), T0, T0 + 86400.0)
+    assert sum(b.limit for b in buckets) == 168
+    # The last day is clipped to end: 6 h, 3.6 revolutions each, 43.2 -> 43.
+    assert days[1] == FleetDay(T0 + 86400.0, T0 + 30 * 3600.0, planned=1, limit=43)

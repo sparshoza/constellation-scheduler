@@ -11,6 +11,7 @@ from planner.params import (
     COLLECTION_S,
     FROZEN_WINDOW_S,
     HORIZON_H,
+    RUSH_FREEZE_MARGIN_S,
     RUSH_LOOKAHEAD_H,
     RUSH_TARGETED_PAD_S,
 )
@@ -98,7 +99,8 @@ def test_rush_order_shape():
     assert order.id == "RUSH-1"
     assert order.priority == 5
     assert (order.target.lat_deg, order.target.lon_deg) == (region.lat_deg, region.lon_deg)
-    assert now + FROZEN_WINDOW_S <= order.window_start_s < order.window_end_s
+    assert now + FROZEN_WINDOW_S + RUSH_FREEZE_MARGIN_S <= order.window_start_s
+    assert order.window_start_s < order.window_end_s
     assert order.window_end_s <= now + RUSH_LOOKAHEAD_H * HOUR
     assert order.window_end_s - order.window_start_s <= 2 * HOUR + 1e-6
 
@@ -118,6 +120,12 @@ def test_rush_id_counts_existing_rush_orders():
         states, opps, {}, preset.fleet(), preset.ephemeris(), now, orders=with_two, diags=diags
     )
     assert picked.id == "RUSH-3"
+    # A gap (RUSH-1 deleted) does not reuse an id: next is one above the highest.
+    gap = [*orders, replace(extra[0], id="RUSH-2")]
+    picked = rush.pick_rush_order(
+        states, opps, {}, preset.fleet(), preset.ephemeris(), now, orders=gap, diags=diags
+    )
+    assert picked.id == "RUSH-3"
 
 
 def test_rush_without_assignments_still_returns_an_order(caplog):
@@ -129,7 +137,8 @@ def test_rush_without_assignments_still_returns_an_order(caplog):
         )
     assert order.priority == 5
     assert "rush order" in caplog.text
-    assert now + FROZEN_WINDOW_S <= order.window_start_s < order.window_end_s
+    assert now + FROZEN_WINDOW_S + RUSH_FREEZE_MARGIN_S <= order.window_start_s
+    assert order.window_start_s < order.window_end_s
     assert order.window_end_s <= now + RUSH_LOOKAHEAD_H * HOUR
 
 
@@ -167,7 +176,7 @@ def test_targeted_tier_displaces_when_region_windows_only_find_free_slots(monkey
     ]
     assert hit, "the targeted candidate covers a scheduled collection at its order's target"
     assert order.window_end_s - order.window_start_s <= 2 * RUSH_TARGETED_PAD_S + COLLECTION_S
-    assert order.window_start_s >= now + FROZEN_WINDOW_S
+    assert order.window_start_s >= now + FROZEN_WINDOW_S + RUSH_FREEZE_MARGIN_S
     assert order.priority == 5 and order.id == "RUSH-1"
     assert order.name.startswith("Rush order, ")
 
@@ -231,6 +240,38 @@ def test_free_candidate_is_taken_without_a_solve_when_nothing_displaces(monkeypa
     order = _pick(now, planned)
     centres = {Target(r.lat_deg, r.lon_deg) for r in REGIONS}
     assert order.target in centres  # tier one comes first among free candidates
+
+
+def test_horizon_end_is_passed_to_every_check(monkeypatch):
+    now = preset.ANCHOR_S + 8 * HOUR
+    orders, states, opps, diags, out = _planned(now)
+    end = now + 24 * HOUR
+    seen_dry, seen_access = [], []
+    real_dry, real_access = rush.dryrun.can_we_take, rush.access.order_access
+
+    def dry(*args, **kwargs):
+        seen_dry.append(kwargs.get("horizon_end_s"))
+        return real_dry(*args, **kwargs)
+
+    def acc(order, fleet, eph, horizon):
+        seen_access.append(horizon[1])
+        return real_access(order, fleet, eph, horizon)
+
+    monkeypatch.setattr(rush.dryrun, "can_we_take", dry)
+    monkeypatch.setattr(rush.access, "order_access", acc)
+    rush.pick_rush_order(
+        states,
+        opps,
+        out.cpsat.assignments,
+        preset.fleet(),
+        preset.ephemeris(),
+        now,
+        orders=orders,
+        diags=diags,
+        horizon_end_s=end,
+    )
+    assert seen_dry and set(seen_dry) == {end}
+    assert seen_access and set(seen_access) == {end}
 
 
 @pytest.mark.slow

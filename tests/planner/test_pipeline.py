@@ -148,15 +148,43 @@ def test_past_collection_is_not_moved():
     assert "0 orders moved, 0 bumped" in out.summary
 
 
-def test_frozen_order_whose_slot_is_gone_is_not_frozen():
-    # After an orbit refresh the old opportunity id no longer exists: the order is re-planned.
+def test_missing_previous_opportunity_raises():
+    # Callers pass the stored, unwindowed opportunities; a placed order whose slot is missing
+    # from them is an inconsistent state, not something to re-plan silently.
     states = {"A": OrderState("A", "SCHEDULED", "A-old", Reason("SCHEDULED", {}, "x"))}
     opps, diags = world(opp("A", at(16)))
-    inp, _d = pipeline.solve_input([order("A")], states, opps, diags, at(15))
-    assert inp.frozen == set()
-    out = pipeline.plan([order("A")], states, opps, diags, FLEET, at(15))
-    assert out.decisions["A"].status == "MOVED"
-    assert out.decisions["A"].reason.code == "MOVED_PLAN"
+    with pytest.raises(ValueError, match="A-old"):
+        pipeline.solve_input([order("A")], states, opps, diags, at(15))
+    with pytest.raises(ValueError, match="A-old"):
+        pipeline.plan([order("A")], states, opps, diags, FLEET, at(15))
+
+
+@pytest.mark.parametrize(
+    ("offset_s", "a_status", "a_code", "b_status", "b_code"),
+    [
+        (1800.0, "SCHEDULED", "FROZEN", "REJECTED", "REJECTED_TAKEN"),
+        (FROZEN_WINDOW_S, "REJECTED", "BUMPED", "SCHEDULED", "SCHEDULED"),
+    ],
+)
+def test_future_slot_inside_frozen_window_is_kept(offset_s, a_status, a_code, b_status, b_code):
+    # A was placed at now + offset; B (priority 5) arrives with one slot clashing with A's.
+    # Inside the frozen window A keeps its slot; at exactly now + 1 h it is not frozen.
+    now = at(10)
+    a0 = opp("A", now + offset_s)
+    b0 = opp("B", now + offset_s + 5.0)
+    opps, diags = world(a0, b0)
+    reason = Reason("SCHEDULED", {}, "Scheduled earlier.")
+    states = {
+        "A": OrderState("A", "SCHEDULED", a0.id, reason),
+        **submitted("B"),
+    }
+    inp, w_diags = pipeline.solve_input([order("A"), order("B", 5)], states, opps, diags, now)
+    out = pipeline.plan([order("A"), order("B", 5)], states, opps, diags, FLEET, now)
+    a, b = out.decisions["A"], out.decisions["B"]
+    assert (a.status, a.reason.code) == (a_status, a_code)
+    assert (b.status, b.reason.code) == (b_status, b_code)
+    for d in (a, b):
+        assert check_reason(d, inp, out.cpsat, w_diags) == [], d
 
 
 def test_rejected_orders_are_excluded_and_passed_through():

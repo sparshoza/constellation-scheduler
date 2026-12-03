@@ -50,9 +50,9 @@ def solve_input(
 
     REJECTED orders are left out (REJECTED is final). previous is each placed order's slot from
     its state. An order is frozen when its previous slot starts before now + FROZEN_WINDOW_S,
-    which includes collections already in the past, so they are never moved or bumped. A slot
-    whose opportunity no longer exists (for example after an orbit refresh) cannot be frozen;
-    the order is re-planned and the old slot counts as gone. Opportunities and diagnostics are
+    which includes collections already in the past, so they are never moved or bumped. opps must
+    be the stored, unwindowed opportunities: a placed order whose previous slot is missing from
+    them raises ValueError. Opportunities and diagnostics are
     windowed by one access.as_of call, keeping the frozen slots. Inputs are not modified.
     """
     end = default_horizon_end(now_s) if horizon_end_s is None else horizon_end_s
@@ -69,7 +69,12 @@ def solve_input(
             continue
         previous[o.id] = state.opportunity_id
         slot = next((p for p in opps.get(o.id, []) if p.id == state.opportunity_id), None)
-        if slot is not None and slot.start_s < now_s + FROZEN_WINDOW_S:
+        if slot is None:
+            raise ValueError(
+                f"{o.id}: previous opportunity {state.opportunity_id} is not in its stored "
+                "opportunities (pass the unwindowed opportunities the plan was made from)"
+            )
+        if slot.start_s < now_s + FROZEN_WINDOW_S:
             frozen.add(o.id)
 
     ids = {o.id for o in live}

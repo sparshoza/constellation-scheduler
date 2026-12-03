@@ -4,7 +4,8 @@ Picked at click time from the sandbox's plan, so it lands on real contention. Re
 scheduled collections starting in [now, now + RUSH_LOOKAHEAD_H] whose order's target lies
 within the region's radius (great-circle) of its centre. Windows: 2-hour spans around the
 densest clusters of a region's collections, using only collections that start at or after
-now + FROZEN_WINDOW_S (frozen work cannot be displaced) and end inside the lookahead. A window
+now + FROZEN_WINDOW_S + RUSH_FREEZE_MARGIN_S (frozen work cannot be displaced, and the margin
+keeps it unfrozen until the real run) and end inside the lookahead. A window
 is centred on its cluster and clipped to that range.
 
 Tier one: up to 6 candidates (top 3 regions, each with its densest and second-densest
@@ -43,6 +44,7 @@ from planner.params import (
     DEFAULT_MAX_OFF_NADIR_DEG,
     FROZEN_WINDOW_S,
     RUSH_CONFIRM_TIME_LIMIT_S,
+    RUSH_FREEZE_MARGIN_S,
     RUSH_LOOKAHEAD_H,
     RUSH_TARGETED_PAD_S,
 )
@@ -108,7 +110,9 @@ def cluster_windows(starts: list[float], lo: float, hi: float) -> list[tuple[flo
 
 
 def _next_id(orders: Iterable[OrderSpec]) -> str:
-    return f"RUSH-{1 + sum(1 for o in orders if o.id.startswith('RUSH-'))}"
+    """RUSH-<n> with n one above the highest existing rush number, so ids are never reused."""
+    numbers = [int(o.id[5:]) for o in orders if o.id.startswith("RUSH-") and o.id[5:].isdigit()]
+    return f"RUSH-{max(numbers, default=0) + 1}"
 
 
 def pick_rush_order(
@@ -122,16 +126,21 @@ def pick_rush_order(
     *,
     orders: list[OrderSpec],
     diags: dict[str, AccessDiagnostics],
+    horizon_end_s: float | None = None,
 ) -> OrderSpec:
     """The rush order for a sandbox at now, confirmed by dry runs where possible.
 
     assignments is the current plan (a mapping by order id or an iterable). Only collections of
-    orders that are SCHEDULED or MOVED in states count. Pure: nothing is persisted.
+    orders that are SCHEDULED or MOVED in states count. horizon_end_s is the plan horizon end
+    (default as pipeline.plan), passed to the cheap check and the dry runs. Windows start no
+    earlier than now + FROZEN_WINDOW_S + RUSH_FREEZE_MARGIN_S, so the work a rush order displaces
+    is still unfrozen when the real run happens a little later. Pure: nothing is persisted.
     """
+    end = pipeline.default_horizon_end(now_s) if horizon_end_s is None else horizon_end_s
     items = list(assignments.values() if isinstance(assignments, Mapping) else assignments)
     by_id = {o.id: o for o in orders}
     horizon_end = now_s + RUSH_LOOKAHEAD_H * 3600.0
-    lo = now_s + FROZEN_WINDOW_S
+    lo = now_s + FROZEN_WINDOW_S + RUSH_FREEZE_MARGIN_S
 
     counts = {r.name: 0 for r in regions}
     starts: dict[str, list[float]] = {r.name: [] for r in regions}
@@ -171,7 +180,7 @@ def pick_rush_order(
         log.warning("rush order: no scheduled collections to aim at; using %s", ranked[0].name)
         return make(ranked[0], lo, lo + CLUSTER_S)
 
-    classify = _classifier(items, states, opps, fleet, eph, now_s)
+    classify = _classifier(items, states, opps, fleet, eph, now_s, end)
 
     def confirm(cand: OrderSpec) -> str:
         return dryrun.can_we_take(
@@ -183,6 +192,7 @@ def pick_rush_order(
             fleet,
             eph,
             now_s,
+            horizon_end_s=end,
             time_limit_s=RUSH_CONFIRM_TIME_LIMIT_S,
         ).verdict
 
@@ -222,13 +232,14 @@ def _classifier(
     fleet: Fleet,
     eph: Ephemeris,
     now_s: float,
+    horizon_end_s: float,
 ) -> Callable[[OrderSpec], Kind]:
     """A cheap check of a candidate against the current plan, without a solve.
 
     FREE: one of its opportunities can be placed as the plan stands, so a dry run would answer
     YES. NONE: it has no opportunity (a dry run would answer NO). BLOCKED: every opportunity is
     taken, so only a dry run can tell whether displacing work pays. Opportunities are computed as
-    the dry run does (order_access on eph over [now, now + HORIZON_H]); the Placement holds the
+    the dry run does (order_access on eph over [now, horizon end]); the Placement holds the
     current plan's collections of SCHEDULED or MOVED orders.
     """
     known = {o.id: o for items_ in opps.values() for o in items_}
@@ -238,7 +249,7 @@ def _classifier(
         p = known.get(a.opportunity_id)
         if p is not None and state is not None and state.status in ("SCHEDULED", "MOVED"):
             placement.place(p)
-    horizon = (now_s, pipeline.default_horizon_end(now_s))
+    horizon = (now_s, horizon_end_s)
 
     def classify(cand: OrderSpec) -> Kind:
         c_opps, _diag = access.order_access(cand, fleet, eph, horizon)
