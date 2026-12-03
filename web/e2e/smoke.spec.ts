@@ -12,6 +12,12 @@ test("schedule, read every reason, then add a rush order that moves or bumps wor
   const rows = table.locator("tbody tr");
   await expect(rows.first()).toBeVisible();
 
+  // The map renders with one target per order, and a text summary linked to it.
+  const map = page.getByRole("img", { name: "Map of order targets" });
+  await expect(map.locator("[data-target]")).toHaveCount(await rows.count());
+  await expect(page.locator("#map-summary")).toContainText(/\d+ targets?:/);
+  await expect(map).toHaveAttribute("aria-describedby", "map-summary");
+
   await page.getByRole("button", { name: "Schedule", exact: true }).click();
   const result = page.getByRole("status", { name: "Action result" });
   await expect(result).toContainText("Scheduled: value");

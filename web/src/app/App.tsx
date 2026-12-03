@@ -1,4 +1,5 @@
 import { CompareStrip } from "@/features/compare/CompareStrip";
+import { WorldMap } from "@/features/map/WorldMap";
 import { OrderDetail } from "@/features/orders/OrderDetail";
 import { OrderTable } from "@/features/orders/OrderTable";
 import { Timeline } from "@/features/timeline/Timeline";
@@ -25,8 +26,10 @@ export function App() {
           title="Map"
           note="Targets by status, and the ground track of the selected satellite."
           aside={<StatusLegend />}
-          className="min-h-[360px] lg:col-start-1"
-        />
+          className="lg:col-start-1"
+        >
+          <WorldMap />
+        </Region>
         <Region id="detail" title="Order detail" className="lg:col-start-2 lg:row-span-2 lg:row-start-1">
           <SelectedOrder />
           <section aria-labelledby="dry-run-title" className="mt-4 flex flex-col gap-2 border-t border-rule pt-4">

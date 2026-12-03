@@ -1,12 +1,12 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { STATUS } from "@/app/status";
 import { Button } from "@/components/ui/button";
 import { selectOrder, selectSat, useSelection } from "@/state/selection";
 import { useFleet, useOrders } from "@/features/orders/queries";
+import { HORIZON_H, useCurrentHour } from "./horizon";
 import { isArrowKey, layoutBars, nextBar, type Bar, type PlacedOrder } from "./layout";
 import { HOUR_MS, ZOOM_STEPS_H, clampView, dayHour, describeView, panStepH, panView, revealSlot, zoomView, type View } from "./view";
 
-const HORIZON_H = 72;
 const LABEL_W = 56;
 const ROW_H = 14;
 const BAR_H = 8;
@@ -20,17 +20,6 @@ function tickStepH(spanH: number): number {
   if (spanH <= 12) return 2;
   if (spanH <= 24) return 3;
   return 6;
-}
-
-/** The current UTC hour, rechecked every minute so the horizon follows the clock in a tab left open. */
-function useCurrentHour(): number {
-  const hour = () => Math.floor(Date.now() / HOUR_MS) * HOUR_MS;
-  const [current, setCurrent] = useState(hour);
-  useEffect(() => {
-    const timer = window.setInterval(() => setCurrent(hour()), 60_000);
-    return () => window.clearInterval(timer);
-  }, []);
-  return current;
 }
 
 function prefersReducedMotion(): boolean {

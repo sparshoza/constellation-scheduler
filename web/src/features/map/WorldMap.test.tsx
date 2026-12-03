@@ -1,0 +1,124 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { STATUS } from "@/app/status";
+import { getSelection, selectOrder, selectSat } from "@/state/selection";
+import { bumpedOrder, fleet, scheduledOrder, submittedOrder } from "@/test/fixtures";
+import { renderWithClient } from "@/test/render";
+import { operations, stubGraphql } from "@/test/stubFetch";
+import { WorldMap } from "./WorldMap";
+
+// Now is Fri 2026-12-04 00:30 UTC; the track covers the 72 h from 00:00.
+const track = (satId: string) => ({
+  groundTracks: [
+    {
+      satId,
+      points: [
+        { t: 0, lat: 10, lon: 170 },
+        { t: 60, lat: 11, lon: 179.5 },
+        { t: 120, lat: 12, lon: -179.5 },
+        { t: 180, lat: 13, lon: -170 },
+      ],
+    },
+  ],
+});
+
+const movedOrder = { ...scheduledOrder, id: "ord-4", name: "Port watch", status: "MOVED" as const };
+const orders = [scheduledOrder, bumpedOrder, submittedOrder, movedOrder];
+
+let mock: ReturnType<typeof stubGraphql>;
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-12-04T00:30:00Z"));
+  mock = stubGraphql({
+    Orders: { orders },
+    Fleet: { fleet },
+    GroundTracks: (v: Record<string, unknown>) => track((v.satIds as string[])[0] ?? ""),
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const target = (id: string) => document.querySelector<SVGGElement>(`[data-target="${id}"]`);
+
+describe("WorldMap", () => {
+  it("draws every order as a target whose shape comes from its status", async () => {
+    renderWithClient(<WorldMap />);
+    await waitFor(() => expect(target("ord-1")).not.toBeNull());
+    expect(target("ord-1")?.dataset.glyph).toBe(STATUS.SCHEDULED.glyph);
+    expect(target("ord-2")?.dataset.glyph).toBe(STATUS.REJECTED.glyph);
+    expect(target("ord-3")?.dataset.glyph).toBe(STATUS.SUBMITTED.glyph);
+    expect(target("ord-4")?.dataset.glyph).toBe(STATUS.MOVED.glyph);
+    const glyphs = new Set([...document.querySelectorAll<SVGGElement>("[data-target]")].map((g) => g.dataset.glyph));
+    expect(glyphs.size).toBe(4);
+  });
+
+  it("selects the order, and its satellite, when a target is clicked", async () => {
+    renderWithClient(<WorldMap />);
+    await waitFor(() => expect(target("ord-1")).not.toBeNull());
+    fireEvent.click(target("ord-1") as SVGGElement);
+    expect(getSelection()).toEqual({ selectedOrderId: "ord-1", selectedSatId: "SAT-02" });
+    expect(target("ord-1")).toHaveAttribute("data-selected", "true");
+    expect(target("ord-3")).not.toHaveAttribute("data-selected");
+  });
+
+  it("describes the map in text by count per status, and links it with aria-describedby", async () => {
+    renderWithClient(<WorldMap />);
+    await waitFor(() => expect(target("ord-1")).not.toBeNull());
+    const map = screen.getByRole("img", { name: /map of order targets/i });
+    const summary = document.getElementById(map.getAttribute("aria-describedby") ?? "");
+    expect(summary).not.toBeNull();
+    expect(summary).toHaveTextContent("4 targets");
+    expect(summary).toHaveTextContent("1 Scheduled");
+    expect(summary).toHaveTextContent("1 Moved");
+    expect(summary).toHaveTextContent("1 Submitted");
+    expect(summary).toHaveTextContent("1 Rejected");
+    expect(summary?.textContent).not.toContain("\u2014");
+  });
+
+  it("names the selected order in the summary", async () => {
+    renderWithClient(<WorldMap />);
+    await waitFor(() => expect(target("ord-1")).not.toBeNull());
+    fireEvent.click(target("ord-1") as SVGGElement);
+    const map = screen.getByRole("img", { name: /map of order targets/i });
+    const summary = document.getElementById(map.getAttribute("aria-describedby") ?? "");
+    await waitFor(() => expect(summary).toHaveTextContent(/Selected: Harbour survey, Scheduled, SAT-02/));
+  });
+
+  it("draws no ground track until a satellite is selected", async () => {
+    renderWithClient(<WorldMap />);
+    await waitFor(() => expect(target("ord-1")).not.toBeNull());
+    expect(document.querySelectorAll("[data-track-segment]")).toHaveLength(0);
+    expect(operations(mock)).not.toContain("GroundTracks");
+  });
+
+  it("fetches the selected satellite's track over the horizon and draws it split at the antimeridian", async () => {
+    renderWithClient(<WorldMap />);
+    await waitFor(() => expect(target("ord-1")).not.toBeNull());
+    selectSat("SAT-02");
+    await waitFor(() => expect(document.querySelectorAll("[data-track-segment]")).toHaveLength(2));
+    const call = mock.mock.calls
+      .map(([, init]) => JSON.parse(String(init?.body)) as { query: string; variables: Record<string, unknown> })
+      .find((b) => b.query.includes("query GroundTracks"));
+    expect(call?.variables).toMatchObject({
+      satIds: ["SAT-02"],
+      fromTime: "2026-12-04T00:00:00.000Z",
+      toTime: "2026-12-07T00:00:00.000Z",
+    });
+    expect(screen.getByTestId("track-label")).toHaveTextContent("SAT-02");
+  });
+
+  it("never shows a real orbit name", async () => {
+    renderWithClient(<WorldMap />);
+    await waitFor(() => expect(target("ord-1")).not.toBeNull());
+    selectOrder("ord-1", "SAT-02");
+    await waitFor(() => expect(document.querySelectorAll("[data-track-segment]").length).toBeGreaterThan(0));
+    const region = document.body.innerHTML;
+    expect(region).not.toContain("TEST ORBIT");
+    expect(region).not.toContain("90002");
+    expect(within(document.body).queryByText(/NORAD/)).toBeNull();
+  });
+});

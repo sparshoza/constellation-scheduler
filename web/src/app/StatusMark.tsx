@@ -1,17 +1,24 @@
 import type { OrderStatus } from "@/gql/graphql";
 import { STATUS, STATUS_ORDER, statusLabel } from "./status";
 
-/** The status glyph alone, for the map, lists and legends. Decorative: pair it with the label. */
-export function StatusMark({ status, size = 12 }: { status: OrderStatus; size?: number }) {
+/** The glyph's shapes in a 12 by 12 box, so the map can place and scale them in its own SVG. */
+export function StatusGlyph({ status }: { status: OrderStatus }) {
   const { colour, glyph } = STATUS[status];
   return (
-    <svg width={size} height={size} viewBox="0 0 12 12" aria-hidden="true" focusable="false" className="shrink-0">
+    <>
       {glyph === "ring" && <circle cx="6" cy="6" r="4.25" fill="none" stroke={colour} strokeWidth="1.5" />}
       {glyph === "dot" && <circle cx="6" cy="6" r="5" fill={colour} />}
       {glyph === "diamond" && <path d="M6 0.5 11.5 6 6 11.5 0.5 6Z" fill={colour} />}
-      {glyph === "cross" && (
-        <path d="M2 2 10 10M10 2 2 10" stroke={colour} strokeWidth="2.25" strokeLinecap="round" />
-      )}
+      {glyph === "cross" && <path d="M2 2 10 10M10 2 2 10" stroke={colour} strokeWidth="2.25" strokeLinecap="round" />}
+    </>
+  );
+}
+
+/** The status glyph alone, for lists and legends. Decorative: pair it with the label. */
+export function StatusMark({ status, size = 12 }: { status: OrderStatus; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 12 12" aria-hidden="true" focusable="false" className="shrink-0">
+      <StatusGlyph status={status} />
     </svg>
   );
 }
