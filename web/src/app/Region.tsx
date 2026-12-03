@@ -23,7 +23,7 @@ export function Region({
       className={cn("flex min-w-0 flex-col gap-3 rounded-card border border-border bg-surface p-4", className)}
     >
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <h2 id={`${id}-title`} className="text-[length:var(--fs-section)] font-medium">
+        <h2 id={`${id}-title`} className="text-section font-medium">
           {title}
         </h2>
         {aside}

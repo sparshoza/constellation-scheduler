@@ -21,17 +21,27 @@
   --color-status-scheduled: var(--status-scheduled);
   --color-status-moved: var(--status-moved);
   --color-status-rejected: var(--status-rejected);
-  --font-sans: var(--font-sans);
-  --radius-card: var(--radius-card);
-  --radius-control: var(--radius-control);
-  --radius-chip: var(--radius-chip);
+  --color-map-land: var(--map-land);
+  --font-sans: var(--font-ui);
+  --text-title: var(--fs-title);
+  --text-section: var(--fs-section);
+  --text-figure: var(--fs-figure);
+  --text-body: var(--fs-body);
+  --text-small: var(--fs-small);
+  --tracking-title: var(--title-tracking);
+  --spacing: var(--space-1);
+  --radius-card: var(--shape-card);
+  --radius-control: var(--shape-control);
+  --radius-chip: var(--shape-chip);
+  --container-page: var(--page-max);
+  --container-toast: var(--toast-max);
 }
 
 @layer base {
   html {
     background: var(--ground);
     color: var(--text);
-    font-family: var(--font-sans);
+    font-family: var(--font-ui);
     font-size: 100%;
     -webkit-text-size-adjust: 100%;
   }
@@ -41,6 +51,22 @@
     font-size: var(--fs-body);
     line-height: var(--lh-body);
     font-variant-numeric: tabular-nums;
+  }
+
+  p,
+  figcaption {
+    text-wrap: pretty;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  ::selection {
+    background: var(--raised-hover);
+    color: var(--text);
   }
 
   :focus-visible {

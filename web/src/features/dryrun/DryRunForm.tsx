@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { useEffect, useId, useState, type ChangeEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { GqlError, gqlRequest } from "@/api/client";
 import { formatUtc } from "@/app/format";
 import { Button } from "@/components/ui/button";
@@ -37,20 +37,15 @@ function initialForm(): RawForm {
 const INPUT =
   "h-11 w-full min-w-0 rounded-control border border-control bg-surface px-2 text-text sm:h-9 aria-[invalid=true]:border-negative";
 
-function Field({ id, label, error, hint, children }: { id: string; label: string; error?: string; hint?: string; children: ReactNode }) {
+function Field({ id, label, error, children }: { id: string; label: string; error?: string; children: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <label htmlFor={id} className="text-muted">
         {label}
       </label>
       {children}
-      {hint && !error && (
-        <p id={`${id}-note`} className="text-xs text-muted">
-          {hint}
-        </p>
-      )}
       {error && (
-        <p id={`${id}-error`} className="text-xs text-negative">
+        <p id={`${id}-error`} className="text-small text-negative">
           {error}
         </p>
       )}
@@ -82,7 +77,7 @@ function slotText(answer: Answer): string | null {
 export function DryRunAnswer({ answer, names }: { answer: Answer; names: Map<string, string> }) {
   const slot = slotText(answer);
   return (
-    <div role="status" aria-label="Check result" className="flex flex-col gap-2 rounded-chip border border-border bg-ground p-3">
+    <div role="status" aria-label="Check result" className="flex flex-col gap-2 border-t border-rule pt-3">
       {answer.verdict === "YES" && (
         <>
           <p className="font-medium">Yes, there is room.</p>
@@ -119,6 +114,7 @@ export function DryRunForm() {
   const [seenPick, setSeenPick] = useState(pick.picked?.seq ?? 0);
   const [checked, setChecked] = useState<string | null>(null);
   const orders = useOrders();
+  const result = useRef<HTMLDivElement>(null);
 
   // A point picked on the map fills the two fields. Adjusted while rendering, not in an effect, so
   // there is no frame with the old values.
@@ -151,6 +147,16 @@ export function DryRunForm() {
     [],
   );
 
+  // Escape leaves pick mode wherever focus is, since the click it waits for lands on the map.
+  useEffect(() => {
+    if (!pick.picking) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setPicking(false);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [pick.picking]);
+
   const edit = (name: FieldName) => (event: ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     setForm({ ...form, [name]: event.target.value });
     if (errors[name]) setErrors({ ...errors, [name]: undefined });
@@ -168,6 +174,13 @@ export function DryRunForm() {
 
   // An answer belongs to the values it was asked about: editing a field retires it.
   const current = checked === JSON.stringify(form);
+
+  // The answer lands below the form, which can sit past the bottom of the rail or the window;
+  // bring it into view when it arrives.
+  const settled = check.data ?? check.error;
+  useEffect(() => {
+    if (settled) result.current?.scrollIntoView?.({ block: "nearest" });
+  }, [settled]);
   const names = new Map((orders.data?.orders ?? []).map((o) => [o.id, o.name]));
   const props = (name: FieldName) => {
     const id = `${uid}-${name}`;
@@ -181,19 +194,19 @@ export function DryRunForm() {
       className: INPUT,
     };
   };
-  const fieldProps = (name: FieldName, label: string, hint?: string) => ({ id: `${uid}-${name}`, label, error: errors[name], hint });
+  const fieldProps = (name: FieldName, label: string) => ({ id: `${uid}-${name}`, label, error: errors[name] });
 
   return (
     <form noValidate onSubmit={onSubmit} className="flex flex-col gap-3">
       <Field {...fieldProps("name", "Name (optional)")}>
-        <input {...props("name")} type="text" placeholder="Check" autoComplete="off" />
+        <input {...props("name")} type="text" autoComplete="off" />
       </Field>
       <div className="grid grid-cols-2 gap-3">
         <Field {...fieldProps("lat", "Latitude")}>
-          <input {...props("lat")} type="text" inputMode="decimal" autoComplete="off" placeholder="51.90" />
+          <input {...props("lat")} type="text" inputMode="decimal" autoComplete="off" />
         </Field>
         <Field {...fieldProps("lon", "Longitude")}>
-          <input {...props("lon")} type="text" inputMode="decimal" autoComplete="off" placeholder="4.40" />
+          <input {...props("lon")} type="text" inputMode="decimal" autoComplete="off" />
         </Field>
       </div>
       <div>
@@ -205,7 +218,7 @@ export function DryRunForm() {
         >
           Pick on map
         </Button>
-        {pick.picking && <p className="mt-1 text-xs text-muted">Click the map to choose the target.</p>}
+        {pick.picking && <p className="mt-1 text-small text-muted">Click the map to choose the target, or press Escape to cancel.</p>}
       </div>
       <Field {...fieldProps("windowStart", "Window start (UTC)")}>
         <input {...props("windowStart")} type="datetime-local" />
@@ -233,12 +246,17 @@ export function DryRunForm() {
         </Button>
         <p className="text-muted">Nothing was saved. This is a check only.</p>
       </div>
-      {current && check.isError && !(check.error instanceof GqlError && check.error.code === "VALIDATION" && isField(check.error.field)) && (
-        <p role="alert" className="text-negative">
-          The check did not run: {check.error.message}
-        </p>
-      )}
-      {current && check.data && <DryRunAnswer answer={check.data.canWeTake} names={names} />}
+      <p role="status" aria-label="Check progress" className="sr-only">
+        {check.isPending ? "Checking the order against the current plan." : ""}
+      </p>
+      <div ref={result} className="flex scroll-mb-4 flex-col gap-3 empty:hidden">
+        {current && check.isError && !(check.error instanceof GqlError && check.error.code === "VALIDATION" && isField(check.error.field)) && (
+          <p role="alert" className="text-negative">
+            The check did not run: {check.error.message}
+          </p>
+        )}
+        {current && check.data && <DryRunAnswer answer={check.data.canWeTake} names={names} />}
+      </div>
     </form>
   );
 }

@@ -24,12 +24,14 @@ function OrbitEpoch() {
   );
 }
 
-export function Header() {
+/** The title, the data credit and, unless the page is the read-only summary, the actions. */
+export function Header({ readOnly = false }: { readOnly?: boolean }) {
   return (
-    <header className="border-b border-border bg-surface px-4 py-4 sm:px-6">
-      <div className="mx-auto flex max-w-[1392px] flex-wrap items-start justify-between gap-x-6 gap-y-3">
+    <header className="border-b border-border bg-surface py-4">
+      {/* Same width and side padding as the main grid, so the title lines up with the panels. */}
+      <div className="mx-auto flex max-w-page flex-wrap px-4 sm:px-6 items-start justify-between gap-x-6 gap-y-3">
         <div className="flex flex-col gap-1">
-          <h1 className="text-[length:var(--fs-title)] leading-tight font-semibold tracking-[-0.01em]">
+          <h1 className="text-title leading-tight font-semibold tracking-title">
             Constellation Scheduler
           </h1>
           <p>Synthetic orders on real public orbits</p>
@@ -37,7 +39,7 @@ export function Header() {
             <OrbitEpoch />
           </p>
         </div>
-        <ActionBar />
+        {!readOnly && <ActionBar />}
       </div>
     </header>
   );

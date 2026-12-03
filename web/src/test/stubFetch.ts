@@ -1,6 +1,6 @@
 import { vi } from "vitest";
 
-/** Data for each operation, keyed by operation name, or a function of the request's variables. */
+/** Data for each operation, keyed by operation name, or a function (sync or async) of the request's variables. */
 export type Routes = Record<string, unknown | ((variables: Record<string, unknown>) => unknown)>;
 
 /**
@@ -13,7 +13,7 @@ export function stubGraphql(routes: Routes, sandboxId = "sb-1") {
     const name = /(?:query|mutation)\s+(\w+)/.exec(body.query)?.[1] ?? "";
     if (!(name in routes)) throw new Error(`no stub for operation ${name}`);
     const route = routes[name];
-    const data = typeof route === "function" ? (route as (v: Record<string, unknown>) => unknown)(body.variables) : route;
+    const data: unknown = await (typeof route === "function" ? (route as (v: Record<string, unknown>) => unknown)(body.variables) : route);
     return new Response(JSON.stringify({ data }), {
       headers: { "Content-Type": "application/json", "X-Sandbox-Id": sandboxId },
     });

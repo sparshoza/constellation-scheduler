@@ -101,10 +101,10 @@ describe("ActionBar", () => {
     const created = new Headers({ "X-Sandbox-Id": "sb-new", "X-Sandbox-Created": "1" });
     act(() => rememberSandbox(created, "sb-old"));
 
-    expect(screen.getAllByText("Your sandbox expired, so a fresh one was loaded.")).toHaveLength(1);
+    expect(screen.getAllByText("Your previous sandbox is no longer available, so a fresh one was loaded.")).toHaveLength(1);
     expect(status()).toHaveTextContent("Scheduled: value 642");
 
     fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
-    expect(screen.queryByText("Your sandbox expired, so a fresh one was loaded.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Your previous sandbox is no longer available, so a fresh one was loaded.")).not.toBeInTheDocument();
   });
 });

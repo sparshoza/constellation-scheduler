@@ -45,7 +45,7 @@ export function OrderTable() {
   if (rows.length === 0) return <p className="text-muted">No orders in this sandbox. Press Reset to load today's preset.</p>;
 
   return (
-    <div ref={scroller} className="relative max-h-[480px] overflow-auto rounded-chip border border-border">
+    <div ref={scroller} className="relative max-h-(--table-max-h) scroll-pt-10 overflow-auto border-y border-border">
       <table aria-label="Orders" className="w-full border-collapse text-left">
         <thead className="sticky top-0 bg-surface text-muted">
           <tr className="border-b border-border">
@@ -66,7 +66,7 @@ export function OrderTable() {
                 data-order-id={order.id}
                 data-reason-code={order.reason?.code ?? ""}
                 onClick={() => selectOrder(order.id, slot?.satId ?? null)}
-                className={cn("cursor-pointer border-b border-rule align-top last:border-b-0", selected ? "bg-raised" : "hover:bg-ground")}
+                className={cn("cursor-pointer border-b border-rule align-top last:border-b-0", selected ? "bg-raised outline-(length:--selected-ring) -outline-offset-2 outline-text outline-solid" : "hover:bg-ground")}
               >
                 <td className="px-3 py-2">
                   <button
@@ -81,7 +81,7 @@ export function OrderTable() {
                     {order.name}
                   </button>
                   {/* Reasons name other orders by id, so the id sits under the name. */}
-                  <div className="text-xs text-muted">{order.id}</div>
+                  <div className="text-small text-muted">{order.id}</div>
                 </td>
                 <td className="px-3 py-2">{order.priority}</td>
                 <td className="px-3 py-2">
@@ -97,7 +97,7 @@ export function OrderTable() {
                     <span className="text-muted">none</span>
                   )}
                 </td>
-                <td data-reason className="min-w-[280px] px-3 py-2">
+                <td data-reason className="min-w-(--reason-min-w) px-3 py-2">
                   {order.reason ? order.reason.text : <span className="text-muted">Not scheduled yet.</span>}
                 </td>
               </tr>

@@ -46,34 +46,49 @@
   --negative: #b3261e;
 
   /* Type */
-  --font-sans: "Geist Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-ui: "Geist Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
   --fs-title: 1.5rem; /* 24px */
   --fs-section: 1rem; /* 16px */
   --fs-figure: 1.125rem; /* 18px */
   --fs-body: 0.875rem; /* 14px */
   --fs-small: 0.75rem; /* 12px */
   --lh-body: 1.43;
+  --title-tracking: -0.01em;
 
-  /* Space, on a 4px base */
+  /* Space: one 4px step. Tailwind's spacing utilities count in it (p-4 is 16px, gap-3 is 12px). */
   --space-1: 4px;
-  --space-2: 8px;
-  --space-3: 12px;
-  --space-4: 16px;
-  --space-6: 24px;
-  --space-8: 32px;
-  --gap: 12px;
-  --pad: 24px;
 
-  /* Shape */
-  --radius-card: 8px;
-  --radius-control: 6px;
-  --radius-chip: 4px;
-  --control-height: 36px;
-  --tap-target: 44px;
+  /* Shape and size */
+  --shape-card: 8px;
+  --shape-control: 6px;
+  --shape-chip: 4px;
+  --control-height: 36px; /* buttons and fields at desktop widths */
+  --control-height-sm: 32px;
+  --tap-target: 44px; /* buttons and fields below 1024px, where touch is likely */
+
+  /* Layout */
+  --page-max: 1440px;
+  --rail-w: 360px; /* order detail and the dry-run form */
+  --rail-max-h: calc(100dvh - 2rem); /* the sticky rail fits the window and scrolls inside */
+  --toast-max: 360px;
+  --table-max-h: 480px;
+  --reason-min-w: 280px;
+  --label-col: 72px; /* names beside meters and bars: SAT-NN, CP-SAT, day */
+  --term-col: 88px; /* terms in the order detail list */
+
+  /* Selection: ink, the one cue shared by the table row, timeline bar and map target */
+  --selected-ring: 2px;
+
+  /*
+   * Ground track: 40% ink, about 2.6:1 on --map-land and --surface. Kept light on purpose: 72 hours
+   * is some 45 passes, and at 3:1 they bury the targets. The map caption states the track in words.
+   */
+  --track-opacity: 0.4;
 
   /* Motion: transform and opacity only */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --duration-press: 120ms;
+  --press-scale: 0.97;
   --duration-toast: 200ms; /* the renewal toast's fade and 8px rise */
   --duration-move: 300ms; /* moved timeline bars, once, ease-out */
 }

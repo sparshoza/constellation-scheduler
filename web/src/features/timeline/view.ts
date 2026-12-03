@@ -39,6 +39,16 @@ export function panView(view: View, horizon: Horizon, hours: number): View {
   return clampView({ ...view, start: view.start + Math.round(hours) * HOUR_MS }, horizon);
 }
 
+const TICK_STEPS_H = [1, 2, 3, 6, 12, 24] as const;
+/** Room one axis label ("Fri 06:00" at 12 px) needs before the next one starts. */
+export const TICK_LABEL_PX = 64;
+
+/** Hours between axis ticks: the finest step whose labels stay apart at this plot width. */
+export function tickStepH(spanH: number, plotPx: number): number {
+  const pxPerHour = spanH > 0 ? plotPx / spanH : 0;
+  return TICK_STEPS_H.find((step) => step * pxPerHour >= TICK_LABEL_PX) ?? 24;
+}
+
 /** The same view if the slot is visible, else one of the same span centred on it. */
 export function revealSlot(view: View, horizon: Horizon, start: number, end: number): View {
   const viewEnd = view.start + view.spanH * HOUR_MS;

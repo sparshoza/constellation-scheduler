@@ -223,4 +223,33 @@ describe("DryRunForm pick on map", () => {
     expect(screen.getByRole("button", { name: "Pick on map" })).toHaveAttribute("aria-pressed", "false");
     expect(getPick().marker).toEqual({ lat: 12.35, lon: -45.68 });
   });
+
+  it("leaves pick mode with Escape, from anywhere on the page", () => {
+    stubGraphql({ Orders: { orders } });
+    renderWithClient(<DryRunForm />);
+    const button = screen.getByRole("button", { name: "Pick on map" });
+    fireEvent.click(button);
+    expect(screen.getByText("Click the map to choose the target, or press Escape to cancel.")).toBeInTheDocument();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(getPick().picking).toBe(false);
+    expect(button).toHaveAttribute("aria-pressed", "false");
+    expect(field("Latitude")).toHaveValue("");
+  });
+});
+
+describe("DryRunForm progress", () => {
+  it("announces the check while it runs, then the answer", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    stubGraphql({ Orders: { orders }, CanWeTake: async () => gate.then(() => answer({})) });
+    renderWithClient(<DryRunForm />);
+    const progress = screen.getByRole("status", { name: "Check progress" });
+    expect(progress).toHaveTextContent("");
+    fillGood();
+    submit();
+    await waitFor(() => expect(progress).toHaveTextContent("Checking the order against the current plan."));
+    release();
+    expect(await screen.findByRole("status", { name: "Check result" })).toHaveTextContent("Yes, there is room.");
+    expect(progress).toHaveTextContent("");
+  });
 });

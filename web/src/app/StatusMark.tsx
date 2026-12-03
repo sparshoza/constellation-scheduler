@@ -23,17 +23,63 @@ export function StatusMark({ status, size = 12 }: { status: OrderStatus; size?: 
   );
 }
 
-/** One line naming every status with its glyph: the key for the map and the timeline. */
+const KEY = "flex flex-wrap items-center gap-x-4 gap-y-1 text-small text-muted";
+
+/** The map's key: each status with the glyph its targets use. Bumped orders are rejected ones. */
 export function StatusLegend() {
   return (
-    <ul className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted" aria-label="Order status key">
+    <ul className={KEY} aria-label="Map symbol key">
       {STATUS_ORDER.map((status) => (
         <li key={status} className="flex items-center gap-1.5">
           <StatusMark status={status} />
-          {STATUS[status].label}
+          {status === "REJECTED" ? "Rejected or bumped" : STATUS[status].label}
         </li>
       ))}
     </ul>
+  );
+}
+
+/** A timeline bar in miniature, drawn the way the timeline draws that status. */
+function BarSample({ status }: { status: OrderStatus }) {
+  const { colour, bar } = STATUS[status];
+  return (
+    <svg width="16" height="8" viewBox="0 0 16 8" aria-hidden="true" focusable="false" className="shrink-0">
+      {bar === "hatch" && (
+        <defs>
+          <pattern id="hatch-moved-key" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+            <rect width="4" height="4" fill="var(--surface)" />
+            <rect width="2" height="4" fill={colour} />
+          </pattern>
+        </defs>
+      )}
+      <rect
+        x="0.5"
+        y="0.5"
+        width="15"
+        height="7"
+        rx="1"
+        fill={bar === "hatch" ? "url(#hatch-moved-key)" : bar === "solid" ? colour : "var(--surface)"}
+        stroke={bar === "solid" ? "none" : colour}
+        strokeDasharray={bar === "dashed" ? "2 1" : undefined}
+      />
+    </svg>
+  );
+}
+
+/** The timeline's key: the bar fill for each status that holds a slot. */
+export function BarLegend() {
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+      <ul className={KEY} aria-label="Timeline bar key">
+        {STATUS_ORDER.filter((status) => STATUS[status].bar !== "none").map((status) => (
+          <li key={status} className="flex items-center gap-1.5">
+            <BarSample status={status} />
+            {STATUS[status].label}
+          </li>
+        ))}
+      </ul>
+      <p className="text-small text-muted">Rejected and bumped orders hold no slot.</p>
+    </div>
   );
 }
 

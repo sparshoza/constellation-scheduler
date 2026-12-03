@@ -127,7 +127,7 @@ export function WorldMap() {
         <path d={SPHERE_PATH} fill="var(--surface)" stroke="var(--border)" />
         <path d={LAND_PATH} fill="var(--map-land)" />
         {trackPaths.map((d, i) => (
-          <path key={i} d={d} data-track-segment fill="none" stroke="var(--text)" strokeWidth="1" strokeOpacity="0.4" strokeLinejoin="round" />
+          <path key={i} d={d} data-track-segment fill="none" stroke="var(--text)" strokeWidth="1" strokeLinejoin="round" style={{ strokeOpacity: "var(--track-opacity)" }} />
         ))}
         {trackStart && selectedSatId && (
           <g data-testid="track-label" transform={`translate(${trackStart[0]} ${trackStart[1]})`}>

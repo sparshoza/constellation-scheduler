@@ -48,7 +48,7 @@ describe("Timeline view", () => {
     await renderTimeline();
     expect(range()).toBe("Fri 00:00 to Mon 00:00 UTC (72 h)");
     expect(bars()).toEqual(["ord-a", "ord-b"]);
-    expect(screen.getByText("Order A (ord-a): Scheduled on SAT-01")).toBeInTheDocument();
+    expect(screen.getByText("Order A (ord-a), Scheduled on SAT-01 at Fri 02:00 UTC")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Zoom out" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Earlier" })).toBeDisabled();
   });
@@ -96,4 +96,14 @@ describe("Timeline view", () => {
     expect(range()).toBe("Fri 00:00 to Fri 06:00 UTC (6 h)");
     expect(bars()).toEqual(["ord-a"]);
   });
+
+  it("names every bar for assistive tech and announces the selection the arrow keys make", async () => {
+    const svg = await renderTimeline();
+    expect(screen.getByRole("img", { name: "Order A (ord-a), Scheduled on SAT-01 at Fri 02:00 UTC" })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Order B (ord-b), Scheduled on SAT-02 at Sat 16:00 UTC" })).toBeInTheDocument();
+    fireEvent.keyDown(svg, { key: "ArrowRight" });
+    expect(getSelection().selectedOrderId).toBe("ord-a");
+    expect(screen.getByTestId("timeline-selection")).toHaveTextContent("Selected: Order A (ord-a), Scheduled on SAT-01 at Fri 02:00 UTC");
+  });
 });
+

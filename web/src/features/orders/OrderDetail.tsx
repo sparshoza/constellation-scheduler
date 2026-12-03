@@ -6,7 +6,7 @@ import { useFleet, useOrderDetail } from "./queries";
 
 function Field({ term, children }: { term: string; children: ReactNode }) {
   return (
-    <div className="grid grid-cols-[88px_minmax(0,1fr)] gap-2">
+    <div className="grid grid-cols-[var(--term-col)_minmax(0,1fr)] gap-2">
       <dt className="text-muted">{term}</dt>
       <dd className="m-0">{children}</dd>
     </div>
@@ -51,10 +51,10 @@ export function OrderDetail({ orderId }: { orderId: string | null }) {
     <article aria-labelledby="order-title" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <div className="flex flex-col">
-          <h3 id="order-title" className="text-[length:var(--fs-figure)] font-medium">
+          <h3 id="order-title" className="text-figure font-medium">
             {order.name}
           </h3>
-          <span data-order-id-label className="text-xs text-muted">
+          <span data-order-id-label className="text-small text-muted">
             {order.id}
           </span>
         </div>

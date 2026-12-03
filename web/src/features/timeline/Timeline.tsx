@@ -5,22 +5,26 @@ import { selectOrder, selectSat, useSelection } from "@/state/selection";
 import { useFleet, useOrders } from "@/features/orders/queries";
 import { HORIZON_H, useCurrentHour } from "./horizon";
 import { isArrowKey, layoutBars, nextBar, type Bar, type PlacedOrder } from "./layout";
-import { HOUR_MS, ZOOM_STEPS_H, clampView, dayHour, describeView, panStepH, panView, revealSlot, zoomView, type View } from "./view";
+import {
+  HOUR_MS,
+  TICK_LABEL_PX,
+  ZOOM_STEPS_H,
+  clampView,
+  dayHour,
+  describeView,
+  panStepH,
+  panView,
+  revealSlot,
+  tickStepH,
+  zoomView,
+  type View,
+} from "./view";
 
 const LABEL_W = 56;
 const ROW_H = 14;
 const BAR_H = 8;
 const AXIS_H = 20;
 const HIT_W = 11;
-const TICK_LABEL_W = 60;
-
-/** Hours between axis ticks, so a view shows about six to twelve of them. */
-function tickStepH(spanH: number): number {
-  if (spanH <= 6) return 1;
-  if (spanH <= 12) return 2;
-  if (spanH <= 24) return 3;
-  return 6;
-}
 
 function prefersReducedMotion(): boolean {
   return typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -67,6 +71,14 @@ function useMoveAnimation(svg: RefObject<SVGSVGElement | null>, bars: Bar[], ver
   }, [svg, bars, version]);
 }
 
+type Named = { name: string } | undefined;
+
+/** How a bar is named to assistive tech and in its tooltip: order, id, status, satellite and time. */
+function barName(bar: Bar, order: Named, start: string | undefined): string {
+  const when = start ? ` at ${dayHour(Date.parse(start))} UTC` : "";
+  return `${order?.name ?? bar.orderId} (${bar.orderId}), ${STATUS[bar.status].label} on ${bar.satId}${when}`;
+}
+
 /** One row per satellite over the next 72 hours; a bar for each collection, drawn by status. */
 export function Timeline() {
   const orders = useOrders();
@@ -106,6 +118,9 @@ export function Timeline() {
 
   const zoom = (direction: "in" | "out") => setView(zoomView(view, horizon, direction));
   const pan = (steps: number) => setView(panView(view, horizon, steps * panStepH(view.spanH)));
+  const selectedBar = bars.find((b) => b.orderId === selectedOrderId);
+  const selectedOrder = selectedBar ? ordersById.get(selectedBar.orderId) : undefined;
+  const selectedName = selectedBar ? barName(selectedBar, selectedOrder, selectedOrder?.assignment?.start) : null;
   const atEarliest = viewStart <= horizon.start;
   const atLatest = viewEnd >= horizon.end;
 
@@ -139,7 +154,7 @@ export function Timeline() {
   }
 
   const height = AXIS_H + sats.length * ROW_H;
-  const step = tickStepH(view.spanH) * HOUR_MS;
+  const step = tickStepH(view.spanH, plotW) * HOUR_MS;
   const ticks = [];
   for (let t = Math.floor(viewStart / step) * step + step; t < viewEnd; t += step) ticks.push(t);
   const xOf = (t: number) => LABEL_W + ((t - viewStart) / (viewEnd - viewStart)) * plotW;
@@ -153,10 +168,10 @@ export function Timeline() {
               {describeView(view)}
             </p>
             <div className="flex flex-wrap gap-1">
-              <Button size="sm" variant="ghost" disabled={atEarliest} onClick={() => pan(-1)}>
+              <Button size="sm" disabled={atEarliest} onClick={() => pan(-1)}>
                 Earlier
               </Button>
-              <Button size="sm" variant="ghost" disabled={atLatest} onClick={() => pan(1)}>
+              <Button size="sm" disabled={atLatest} onClick={() => pan(1)}>
                 Later
               </Button>
               <Button size="sm" disabled={view.spanH === ZOOM_STEPS_H[0]} onClick={() => zoom("in")}>
@@ -167,6 +182,9 @@ export function Timeline() {
               </Button>
             </div>
           </div>
+          <p data-testid="timeline-selection" className="sr-only" aria-live="polite">
+            {selectedName ? `Selected: ${selectedName}` : ""}
+          </p>
           <p id="timeline-keys" className="sr-only">
             Arrow keys move between collections. Plus and minus zoom. The bracket keys, or Shift with the
             left and right arrows, move the view by hours. The selected order shows in the order detail.
@@ -191,7 +209,7 @@ export function Timeline() {
             {ticks.map((t) => (
               <g key={t}>
                 <line x1={xOf(t)} x2={xOf(t)} y1={AXIS_H - 4} y2={height} stroke="var(--rule)" />
-                {xOf(t) + TICK_LABEL_W <= width && (
+                {xOf(t) + TICK_LABEL_PX <= width && (
                   <text x={xOf(t) + 3} y={12} style={{ fontSize: "var(--fs-small)" }} fill="var(--muted)">
                     {dayHour(t)}
                   </text>
@@ -204,7 +222,12 @@ export function Timeline() {
               return (
                 <g key={satId} onClick={() => selectSat(satId)} className="cursor-pointer">
                   {active && <rect x={0} y={y} width={width} height={ROW_H} fill="var(--raised)" />}
-                  <text x={0} y={y + ROW_H - 3} style={{ fontSize: "var(--fs-small)" }} fill={active ? "var(--text)" : "var(--muted)"}>
+                  <text
+                    x={0}
+                    y={y + ROW_H - 3}
+                    style={{ fontSize: "var(--fs-small)", fontWeight: active ? 600 : 400 }}
+                    fill={active ? "var(--text)" : "var(--muted)"}
+                  >
                     {satId}
                   </text>
                 </g>
@@ -215,14 +238,17 @@ export function Timeline() {
               const style = STATUS[bar.status];
               const selected = bar.orderId === selectedOrderId;
               const y = AXIS_H + bar.row * ROW_H + (ROW_H - BAR_H) / 2;
+              const name = barName(bar, order, order?.assignment?.start);
               return (
                 <g
                   key={bar.orderId}
                   data-bar={bar.orderId}
+                  role="img"
+                  aria-label={name}
                   onClick={() => selectOrder(bar.orderId, bar.satId)}
                   className="cursor-pointer"
                 >
-                  <title>{`${order?.name ?? bar.orderId} (${bar.orderId}): ${style.label} on ${bar.satId}`}</title>
+                  <title>{name}</title>
                   {/* A 3 px bar is too thin to hit; a wider transparent target sits under it. */}
                   <rect
                     x={LABEL_W + bar.x + bar.w / 2 - HIT_W / 2}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { HOUR_MS, ZOOM_STEPS_H, clampView, describeView, panStepH, panView, revealSlot, zoomView, type View } from "./view";
+import { HOUR_MS, ZOOM_STEPS_H, clampView, describeView, panStepH, panView, revealSlot, tickStepH, zoomView, type View } from "./view";
 
 const h0 = Date.parse("2026-12-04T00:00:00Z"); // a Friday
 const horizon = { start: h0, end: h0 + 72 * HOUR_MS };
@@ -65,5 +65,18 @@ describe("describeView", () => {
   it("names the visible range in UTC", () => {
     expect(describeView(view(0, 72))).toBe("Fri 00:00 to Mon 00:00 UTC (72 h)");
     expect(describeView(view(14, 6))).toBe("Fri 14:00 to Fri 20:00 UTC (6 h)");
+  });
+});
+
+describe("tickStepH", () => {
+  it("picks the finest step whose labels do not overlap at this width", () => {
+    expect(tickStepH(72, 1000)).toBe(6); // 83 px apart
+    expect(tickStepH(72, 600)).toBe(12); // 6 h would be 50 px apart
+    expect(tickStepH(24, 300)).toBe(6);
+    expect(tickStepH(6, 1000)).toBe(1);
+  });
+
+  it("falls back to a day when even that is crowded", () => {
+    expect(tickStepH(72, 100)).toBe(24);
   });
 });
