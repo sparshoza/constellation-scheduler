@@ -63,14 +63,14 @@ def fetch_snapshot(
     stamp = root / ".cache" / "last_fetch"
     if stamp.exists() and time.time() - stamp.stat().st_mtime < MIN_INTERVAL_S:
         raise FetchRefused("last fetch was under 2 hours ago; not contacting CelesTrak")
+    stamp.parent.mkdir(parents=True, exist_ok=True)
+    stamp.write_text(now.isoformat(), encoding="utf-8")  # record the attempt before the request
     status, text = getter(url)
     if status != 200:
         raise FetchFailed(f"CelesTrak returned HTTP {status}; stopping, no snapshot written")
     out = root / "fixtures" / "orbits" / f"resource-{now:%Y%m%d}.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text, encoding="utf-8", newline="\n")
-    stamp.parent.mkdir(parents=True, exist_ok=True)
-    stamp.write_text(now.isoformat(), encoding="utf-8")
     return out
 
 

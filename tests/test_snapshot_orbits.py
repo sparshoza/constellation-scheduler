@@ -68,6 +68,20 @@ def test_non_200_stops_and_writes_nothing(tmp_path):
     assert not list((tmp_path / "fixtures" / "orbits").glob("*.csv"))
 
 
+def test_failed_attempt_still_blocks_retry(tmp_path):
+    with pytest.raises(so.FetchFailed):
+        so.fetch_snapshot(tmp_path, getter=lambda u: (503, ""), now=NOW)
+    calls = []
+
+    def getter(url):
+        calls.append(url)
+        return 200, csv_of(row(1))
+
+    with pytest.raises(so.FetchRefused):
+        so.fetch_snapshot(tmp_path, getter=getter, now=NOW)
+    assert calls == []
+
+
 def test_200_writes_csv_and_stamp(tmp_path):
     seen = []
 
