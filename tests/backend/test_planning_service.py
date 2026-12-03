@@ -7,10 +7,13 @@ from datetime import timedelta
 import pytest
 from django.db import connections
 
+from backend.fleet import services as fleet_services
 from backend.sandboxes import services
 from backend.sandboxes.models import Assignment, Order, OrderEvent, Plan, Sandbox
 from backend.sandboxes.services import OrderInput
 from planner import explain, pipeline
+from planner.model import Fleet
+from planner.orbits import propagate
 from planner.params import HORIZON_H, MIN_RUN_INTERVAL_S, VALUE_BY_PRIORITY
 from tests.backend.conftest import ANCHOR, NOW
 
@@ -268,3 +271,24 @@ def test_reset_and_purge(preset, one_worker):
     gone = services.purge_expired(NOW + timedelta(hours=7))
     assert gone == 1
     assert list(Sandbox.objects.values_list("id", flat=True)) == [other.id]
+
+
+@pytest.mark.django_db
+def test_ground_tracks_follow_the_sandbox_snapshot(preset, monkeypatch):
+    sb, _ = services.get_or_create_sandbox(None, NOW)
+
+    def newer_fleet():
+        raise AssertionError("a sandbox's tracks must not use the newest snapshot")
+
+    monkeypatch.setattr(services, "current_fleet", newer_fleet)
+    start = NOW.timestamp()
+    tracks = services.ground_tracks(["SAT-03"], start, start + 300.0, 60.0, sb=sb)
+    fleet = fleet_services.fleet_for_snapshot(sb.preset.snapshot)
+    eph = propagate(
+        Fleet((fleet.by_id("SAT-03"),), fleet.epoch_s, fleet.source), start, start + 300.0, 60.0
+    )
+    lat, lon = services._lat_lon(eph.ecef_km[0])
+    expected = [
+        (float(t), float(a), float(b)) for t, a, b in zip(eph.times_s, lat, lon, strict=True)
+    ]
+    assert tracks["SAT-03"] == expected

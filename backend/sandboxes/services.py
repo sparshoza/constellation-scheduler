@@ -674,16 +674,20 @@ def _lat_lon(ecef_km: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 def ground_tracks(
-    sat_ids: list[str], from_s: float, to_s: float, step_s: float
+    sat_ids: list[str], from_s: float, to_s: float, step_s: float, sb: Sandbox | None = None
 ) -> dict[str, list[tuple[float, float, float]]]:
-    """(time, lat, lon) samples of each satellite's ground track on the current fleet."""
+    """(time_s, lat_deg, lon_deg) samples of each satellite's ground track.
+
+    With a sandbox, the satellites come from its preset's orbit snapshot, the same orbits its
+    plan uses. Without one, from the newest good snapshot.
+    """
     if not (math.isfinite(from_s) and math.isfinite(to_s) and to_s > from_s):
         raise ValueError("the track must end after it starts")
     if not (math.isfinite(step_s) and step_s > 0):
         raise ValueError("the step must be positive")
     if (to_s - from_s) / step_s + 1 > MAX_TRACK_SAMPLES:
         raise ValueError(f"at most {MAX_TRACK_SAMPLES} samples per satellite")
-    fleet, _snapshot = current_fleet()
+    fleet = fleet_for_snapshot(sb.preset.snapshot) if sb is not None else current_fleet()[0]
     try:
         sats = tuple(fleet.by_id(s) for s in dict.fromkeys(sat_ids))
     except KeyError as err:
