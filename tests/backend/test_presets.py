@@ -31,8 +31,11 @@ def test_preset_is_deterministic_per_day(preset_payload):
 
 
 @pytest.mark.django_db
-def test_preset_json_round_trips_exactly(preset):
+def test_preset_json_round_trips_exactly(preset, preset_payload):
     stored = PresetScenario.objects.get(id=PRESET_ID)
+    # The jsonb column returns exactly the values written (built in Python, before any write).
+    for field in ("orders_json", "opportunities_json", "diagnostics_json"):
+        assert getattr(stored, field) == preset_payload[field], field
     opps = serde.opportunities_from_json(stored.opportunities_json)
     diags = serde.diagnostics_from_json(stored.diagnostics_json)
     orders = serde.orders_from_json(stored.orders_json)
