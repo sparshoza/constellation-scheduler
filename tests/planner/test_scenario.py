@@ -48,18 +48,36 @@ def test_clustered():
     orders = generate_orders(11, 1000, ANCHOR, 96.0)
     by_city = {r.name: r for r in REGIONS}
     inside = 0
+    clustered = 0
+    max_dist = {}
+    counts = Counter()
     for o in orders:
-        city = o.name.split(", ")[-1].rsplit(" ", 1)[0] if ", " in o.name else None
-        if city is None:
+        if ", " not in o.name:
             continue
+        city = o.name.split(", ")[-1].rsplit(" ", 1)[0]
         r = by_city[city]
-        if _km(o.target.lat_deg, o.target.lon_deg, r.lat_deg, r.lon_deg) <= r.radius_km + 1.0:
-            inside += 1
+        clustered += 1
+        counts[city] += 1
+        d = _km(o.target.lat_deg, o.target.lon_deg, r.lat_deg, r.lon_deg)
+        max_dist[city] = max(max_dist.get(city, 0.0), d)
+        assert d <= r.radius_km + 1.0
+        inside += 1
     assert inside / len(orders) >= 0.80
+    for city, n in counts.items():
+        r = by_city[city]
+        if n >= 30:
+            assert max_dist[city] > 0.8 * r.radius_km
+        assert abs(n / len(orders) - r.weight) <= 0.05
     scatter = [o for o in orders if ", " not in o.name]
     assert 0.10 <= len(scatter) / len(orders) <= 0.20
     for o in scatter:
         assert -60 <= o.target.lat_deg <= 70
+
+
+def test_off_nadir_mix():
+    orders = generate_orders(9, 5000, ANCHOR, PRESET_SPAN_H)
+    counts = Counter(o.max_off_nadir_deg for o in orders)
+    assert abs(counts[30.0] / 5000 - 0.40) <= 0.04
 
 
 def test_priority_mix():
