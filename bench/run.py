@@ -219,6 +219,9 @@ def bench_size(
                 "cpsat_scheduled": len(cp.assignments),
                 "objective": cp.objective,
                 "best_bound": cp.best_bound,
+                # solve_cpsat reports no bound only when CP-SAT returned no solution and the
+                # greedy hint was returned instead (status is then still "FEASIBLE").
+                "cpsat_fallback": cp.best_bound is None,
                 "gap": gap,
                 "opportunities": sum(len(v) for v in opps.values()),
             }
@@ -226,11 +229,12 @@ def bench_size(
         print(f"  n={n} workers={workers}: {runs[-1]}", flush=True)
     row = {"orders": n, "workers": workers, "time_limit_s": time_limit, "repeats": repeats}
     for key in runs[0]:
-        if key == "cpsat_status":
+        if key in ("cpsat_status", "cpsat_fallback"):
             continue
         row[key] = _median([r[key] for r in runs])
     row["cpsat_status"] = Counter(r["cpsat_status"] for r in runs).most_common(1)[0][0]
     row["cpsat_statuses"] = [r["cpsat_status"] for r in runs]
+    row["cpsat_fallbacks"] = [r["cpsat_fallback"] for r in runs]
     row["peak_mem_mb"] = _peak_mem_mb()
     return row
 
@@ -239,7 +243,28 @@ def _pct(gap: float | None) -> str:
     return "n/a" if gap is None else f"{gap * 100:.2f}%"
 
 
-def render_docs(data: dict) -> str:
+FALLBACK_LABEL = "no CP-SAT solution, greedy fallback"
+
+
+def fallback_runs(row: dict) -> tuple[int, int]:
+    """(repeats that fell back to the greedy hint, repeats). Old results files have no list:
+    a missing median bound means no repeat had one."""
+    flags = row.get("cpsat_fallbacks")
+    if flags is None:
+        n = int(row.get("repeats", 1))
+        return (n if row.get("best_bound") is None else 0), n
+    return sum(1 for f in flags if f), len(flags)
+
+
+def _status_cell(r: dict) -> str:
+    bad, n = fallback_runs(r)
+    if bad == 0:
+        return r["cpsat_status"]
+    which = "" if bad == n else f" in {bad} of {n} repeats"
+    return f"{FALLBACK_LABEL}{which}"
+
+
+def render_docs(data: dict, phases: dict | None = None) -> str:
     hw = data["hardware"]
     p = data["params"]
     lines = [
@@ -292,17 +317,22 @@ def render_docs(data: dict) -> str:
             _row_md(data["demo"]),
         ]
     for r in data["rows"]:
+        bad, n = fallback_runs(r)
+        if bad:
+            lines += [
+                "",
+                f"At {r['orders']:,} orders CP-SAT found no solution within its limit in {bad} of "
+                f"{n} repeats, so `solve_cpsat` returned the greedy hint (reported status "
+                "FEASIBLE, no bound). The CP-SAT value in that row is the greedy value, not a "
+                "CP-SAT result.",
+            ]
+    for r in data["rows"]:
         if r["cpsat_s"] > 2 * p["time_limit_s"]:
             lines += [
                 "",
                 f"At {r['orders']:,} orders CP-SAT took a median of {r['cpsat_s']:.0f} s against a "
                 f"{p['time_limit_s']:g} s limit, because only the search is bounded by the limit "
                 f"(see the timing notes above). "
-                + (
-                    "It returned the greedy value with no proven bound. "
-                    if r["gap"] is None and r["cpsat_value"] == r["greedy_value"]
-                    else ""
-                )
                 + f"The model has about {r['opportunities']:,.0f} candidate placements; "
                 "a candidate cap (`--max-candidates`) is not implemented, and the inputs were "
                 "not reduced to improve these numbers."
@@ -314,19 +344,30 @@ def render_docs(data: dict) -> str:
                     else ""
                 ),
             ]
-    phases = ROOT / "docs" / "benchmarks_phases.json"
-    if phases.exists():
-        ph = json.loads(phases.read_text(encoding="utf-8"))
+    if phases and phases.get("hardware"):
+        ph = phases
+        ph_hw = ph["hardware"]
+        stamp = (
+            f"Measured on {ph_hw['cpu']} ({ph_hw.get('physical_cores') or 'unknown'} physical, "
+            f"{ph_hw['logical_cores']} logical cores, {ph_hw.get('ram_gb') or 'unknown'} GB RAM), "
+            f"{ph_hw['os']}, Python {ph_hw['python']}, OR-Tools {ph_hw['ortools']}, "
+            f"on {ph['date']}."
+        )
+        if ph_hw["cpu"] != hw["cpu"]:
+            stamp += (
+                f" This is a different machine from the one in the Hardware section "
+                f"({hw['cpu']}); do not compare the two directly."
+            )
         lines += [
             "",
             f"## Where CP-SAT time goes ({ph['orders']:,} orders)",
             "",
             f"One run with {ph['workers']} workers and a {ph['time_limit_s']:g} s limit "
-            f"(`{ph['command']}`). The model has {ph['opportunities']:,} candidate placements "
-            f"and {ph['conflict_pairs']:,} conflict pairs. Building the conflict pairs alone took "
-            f"{ph['conflict_pairs_s']:.1f} s and greedy {ph['greedy_s']:.2f} s; the whole "
-            f"`solve_cpsat` call took {ph['cpsat_total_s']:.1f} s. The rest is model "
-            "loading, presolve and the search itself. Timings on this laptop vary between runs.",
+            f"(`{ph['command']}`). {stamp} The model has {ph['opportunities']:,} candidate "
+            f"placements and {ph['conflict_pairs']:,} conflict pairs. Building the conflict pairs "
+            f"alone took {ph['conflict_pairs_s']:.1f} s and greedy {ph['greedy_s']:.2f} s; the "
+            f"whole `solve_cpsat` call took {ph['cpsat_total_s']:.1f} s. The rest is model "
+            "loading, presolve and the search itself. Timings vary between runs.",
         ]
     lines += [
         "",
@@ -360,7 +401,7 @@ def _row_md(r: dict) -> str:
     return (
         f"| {r['orders']:,} | {r['workers']} | {r['access_s']:.2f} | {r['greedy_s']:.3f} "
         f"| {r['greedy_value']:,.0f} | {r['cpsat_s']:.2f} | {r['cpsat_value']:,.0f} "
-        f"| {r['cpsat_status']} | {_pct(r['gap'])} "
+        f"| {_status_cell(r)} | {_pct(r['gap'])} "
         f"| {r['greedy_scheduled']:,.0f} / {r['cpsat_scheduled']:,.0f} | {mem} |"
     )
 

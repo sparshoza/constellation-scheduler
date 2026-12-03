@@ -5,8 +5,19 @@
   "workers": 20,
   "opportunities": 31125,
   "conflict_pairs": 1039974,
-  "greedy_s": 0.14030600000114646,
-  "conflict_pairs_s": 11.030860699996992,
-  "cpsat_total_s": 46.8320848000003,
+  "greedy_s": 0.13663130000350066,
+  "conflict_pairs_s": 10.878546299994923,
+  "cpsat_total_s": 46.799440299997514,
+  "date": "2026-12-03",
+  "hardware": {
+    "cpu": "12th Gen Intel(R) Core(TM) i7-12700H",
+    "physical_cores": 14,
+    "logical_cores": 20,
+    "ram_gb": 15.7,
+    "os": "Windows-11-10.0.26200-SP0",
+    "python": "3.12.3",
+    "ortools": "9.15.6755",
+    "command": "uv run python bench/phases.py --size 1000 --seed 7 --time-limit 30"
+  },
   "command": "uv run python bench/phases.py --size 1000 --seed 7 --time-limit 30"
 }

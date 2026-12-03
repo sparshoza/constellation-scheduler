@@ -10,12 +10,14 @@ import json
 import os
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from bench.run import hardware  # noqa: E402
 from planner import access, orbits, scenario  # noqa: E402
 from planner.conflicts import conflict_pairs  # noqa: E402
 from planner.model import SolveInput  # noqa: E402
@@ -60,6 +62,8 @@ def main(argv: list[str] | None = None) -> None:
         "greedy_s": greedy_s,
         "conflict_pairs_s": conflict_s,
         "cpsat_total_s": total_s,
+        "date": datetime.now(UTC).strftime("%Y-%m-%d"),
+        "hardware": hardware("uv run python bench/phases.py " + " ".join(argv or sys.argv[1:])),
         "command": "uv run python bench/phases.py " + " ".join(argv or sys.argv[1:]),
     }
     Path(args.out).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8", newline="\n")
