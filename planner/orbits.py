@@ -84,3 +84,19 @@ def propagate(fleet: Fleet, start_s: float, end_s: float, step_s: float) -> Ephe
     rev = np.zeros(z.shape, dtype=np.int64)
     rev[:, 1:] = np.cumsum(crossing, axis=1)
     return Ephemeris(times_s=times_s, teme_km=teme, ecef_km=ecef, rev=rev)
+
+
+def satrec(sat: FleetSat) -> Satrec:
+    """An SGP4 record for one satellite, for callers that propagate it many times."""
+    return _satrec(sat)
+
+
+def propagate_one(sat: FleetSat, times_s: np.ndarray, rec: Satrec | None = None) -> np.ndarray:
+    """ECEF positions (T, 3) in km for one satellite at the given Unix times."""
+    times_s = np.asarray(times_s, dtype=float)
+    rec = rec if rec is not None else _satrec(sat)
+    whole = np.floor(times_s / 86400.0)
+    err, pos, _vel = rec.sgp4_array(UNIX_JD + whole, (times_s - whole * 86400.0) / 86400.0)
+    if err.any():
+        raise PropagationError(f"SGP4 failed for {sat.sat_id}")
+    return geometry.teme_to_ecef(pos, times_s)

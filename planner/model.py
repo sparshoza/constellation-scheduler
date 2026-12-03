@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from planner.params import DEFAULT_MAX_OFF_NADIR_DEG, VALUE_BY_PRIORITY
+
 
 @dataclass(frozen=True)
 class FleetSat:
@@ -40,3 +42,66 @@ class Ephemeris:
     teme_km: np.ndarray
     ecef_km: np.ndarray
     rev: np.ndarray
+
+
+@dataclass(frozen=True)
+class Target:
+    lat_deg: float
+    lon_deg: float
+
+
+@dataclass(frozen=True)
+class OrderSpec:
+    id: str
+    name: str
+    target: Target
+    window_start_s: float
+    window_end_s: float
+    priority: int
+    max_off_nadir_deg: float = DEFAULT_MAX_OFF_NADIR_DEG
+
+    @property
+    def value(self) -> int:
+        return VALUE_BY_PRIORITY[self.priority]
+
+
+@dataclass(frozen=True)
+class Opportunity:
+    """One candidate collection: satellite, 15 s slot, off-nadir angle and line of sight.
+
+    los is the unit vector from the satellite to the target at start, in ECEF. rev is the
+    revolution key from the coarse ephemeris the opportunity was computed on.
+    """
+
+    id: str
+    order_id: str
+    sat_id: str
+    start_s: float
+    end_s: float
+    off_nadir_deg: float
+    los: tuple[float, float, float]
+    rev: int
+
+
+@dataclass(frozen=True)
+class PassRecord:
+    sat_id: str
+    start_s: float
+    end_s: float
+    min_off_nadir_deg: float
+    daylight: bool
+
+
+@dataclass(frozen=True)
+class AccessDiagnostics:
+    """Per-pass records for one order, kept as records so they can be re-windowed."""
+
+    passes: tuple[PassRecord, ...]
+
+    @property
+    def geometric_passes(self) -> int:
+        return len(self.passes)
+
+    @property
+    def daylight_passes(self) -> int:
+        return sum(1 for p in self.passes if p.daylight)
