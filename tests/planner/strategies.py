@@ -91,3 +91,33 @@ def solve_inputs(draw, max_orders: int = 25, with_previous: bool = True) -> Solv
     return SolveInput(
         orders=orders, opportunities=opps, previous=previous, frozen=frozen, now_s=now_s
     )
+
+
+@st.composite
+def near_boundary_opportunities(draw, max_size: int = 30) -> list[Opportunity]:
+    """Opportunities where many starts sit 0..150 s after an earlier start on the same satellite.
+
+    Puts pairs close to the conflict cutoff so a sweep that stops too early is caught.
+    """
+    out: list[Opportunity] = []
+    for k in range(draw(st.integers(min_value=0, max_value=max_size))):
+        if out and draw(st.booleans()):
+            base = draw(st.sampled_from(out))
+            sat = base.sat_id
+            start = base.start_s + draw(st.floats(min_value=0.0, max_value=150.0))
+        else:
+            sat = draw(st.sampled_from(SATS[:2]))
+            start = BASE_S + draw(st.floats(min_value=0.0, max_value=SPAN_S))
+        out.append(
+            Opportunity(
+                id=f"N-{k}",
+                order_id=f"N{k}",
+                sat_id=sat,
+                start_s=start,
+                end_s=start + COLLECTION_S,
+                off_nadir_deg=0.0,
+                los=draw(unit_vectors()),
+                rev=rev_of(start),
+            )
+        )
+    return out

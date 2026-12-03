@@ -26,8 +26,8 @@ def solve_greedy(inp: SolveInput) -> SolveResult:
         match = next((o for o in inp.opportunities.get(order_id, []) if o.id == prev_id), None)
         if match is None:
             raise ValueError(
-                f"frozen order {order_id}: previous opportunity {prev_id} is not in its "
-                "opportunity list; frozen assignments must be supplied via keep"
+                f"frozen order {order_id}: previous opportunity {prev_id} missing from its "
+                "opportunity list"
             )
         placement.place(match)
         assignments[order_id] = _assignment(match)

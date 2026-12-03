@@ -4,13 +4,12 @@ import math
 
 import pytest
 from hypothesis import HealthCheck, given, settings
-from hypothesis import strategies as st
 
-from planner.conflicts import MAX_CONFLICT_SPAN_S, Placement, conflict_pairs, in_conflict, validate
-from planner.model import Opportunity, OrderSpec, SolveInput, Target
+from planner.conflicts import Placement, conflict_pairs, in_conflict, validate
+from planner.model import Assignment, Opportunity, OrderSpec, SolveInput, SolveResult, Target
 from planner.params import COLLECTION_S, MAX_PER_REV, MOVE_PENALTY, VALUE_SCALE
 from planner.solve_greedy import solve_greedy
-from tests.planner.strategies import BASE_S, opportunities_for, solve_inputs
+from tests.planner.strategies import BASE_S, near_boundary_opportunities, solve_inputs
 
 T0 = BASE_S
 
@@ -53,8 +52,18 @@ def test_conflict_gap_rule():
     assert not in_conflict(a, opp("D", 20.0, sat="SAT-02", deg=15.0))
 
 
-def test_conflict_pairs_cutoff_is_max_span():
-    assert MAX_CONFLICT_SPAN_S == COLLECTION_S + 10.0 + 120.0
+def test_conflict_cutoff_boundary_pair():
+    # Antipodal lines of sight need the widest gap: 10 + 180/1.5 = 130 s after a 15 s collection.
+    a = opp("A", 0.0, deg=0.0)
+    near = opp("B", 144.0, deg=180.0)
+    far = opp("C", 145.0, deg=180.0)
+    assert conflict_pairs([a, near]) == [(0, 1)]
+    assert conflict_pairs([near, a]) == [(0, 1)]
+    assert conflict_pairs([a, far]) == []
+    p = Placement()
+    p.place(a)
+    assert not p.can_place(near)
+    assert p.can_place(far)
 
 
 def test_rev_cap():
@@ -87,7 +96,7 @@ def test_greedy_keeps_frozen():
 def test_frozen_missing_opportunity_raises():
     orders = [order("A")]
     i = inp(orders, [opp("A", 0.0)], previous={"A": "gone"}, frozen={"A"})
-    with pytest.raises(ValueError, match="keep"):
+    with pytest.raises(ValueError, match="missing from its opportunity list"):
         solve_greedy(i)
 
 
@@ -127,25 +136,21 @@ def test_validate_flags_problems():
 
 
 @settings(
-    max_examples=100,
+    max_examples=200,
     deadline=None,
     suppress_health_check=[HealthCheck.too_slow, HealthCheck.large_base_example],
 )
-@given(
-    st.lists(st.integers(min_value=0, max_value=2), min_size=0, max_size=30).flatmap(
-        lambda ns: st.tuples(*[opportunities_for(f"Z{i}", 1) for i in range(len(ns))])
-    )
-)
-def test_conflict_pairs_equals_brute_force(groups):
-    opps = [o for g in groups for o in g]
+@given(near_boundary_opportunities())
+def test_conflict_pairs_equals_brute_force(opps):
     brute = {
         (i, j)
         for i in range(len(opps))
         for j in range(i + 1, len(opps))
         if in_conflict(opps[i], opps[j])
     }
-    assert set(conflict_pairs(opps)) == brute
-    assert len(conflict_pairs(opps)) == len(brute)
+    pairs = conflict_pairs(opps)
+    assert set(pairs) == brute
+    assert len(pairs) == len(brute)
 
 
 @settings(
@@ -157,3 +162,60 @@ def test_conflict_pairs_equals_brute_force(groups):
 def test_greedy_always_valid(i):
     res = solve_greedy(i)
     assert validate(res, i) == []
+
+
+@settings(
+    max_examples=200,
+    deadline=None,
+    suppress_health_check=[HealthCheck.too_slow, HealthCheck.large_base_example],
+)
+@given(solve_inputs())
+def test_greedy_is_maximal(i):
+    res = solve_greedy(i)
+    by_id = {o.id: o for v in i.opportunities.values() for o in v}
+    placement = Placement()
+    for a in res.assignments.values():
+        placement.place(by_id[a.opportunity_id])
+    for o in i.orders:
+        if o.id not in res.assignments:
+            assert not any(placement.can_place(p) for p in i.opportunities[o.id])
+
+
+def _result(i, assigned: dict[str, str], value=None):
+    by_id = {o.id: o for v in i.opportunities.values() for o in v}
+    orders = {o.id: o for o in i.orders}
+    asg = {}
+    for oid, opp_id in assigned.items():
+        p = by_id[opp_id]
+        asg[oid] = Assignment(oid, p.id, p.sat_id, p.start_s, p.end_s, p.off_nadir_deg)
+    total = sum(orders[oid].value for oid in assigned) if value is None else value
+    return SolveResult("GREEDY", "FEASIBLE", asg, total, None, None, 0.0)
+
+
+def test_validate_rev_cap():
+    orders = [order(f"O{i}") for i in range(7)]
+    opps = [opp(f"O{i}", i * 300.0) for i in range(7)]
+    i = inp(orders, opps)
+    res = _result(i, {f"O{k}": f"O{k}-0" for k in range(7)})
+    assert any("cap" in p for p in validate(res, i))
+
+
+def test_validate_frozen_not_kept():
+    orders = [order("A")]
+    opps = [opp("A", 0.0, k=0), opp("A", 500.0, k=1)]
+    i = inp(orders, opps, previous={"A": "A-0"}, frozen={"A"})
+    assert any("frozen" in p for p in validate(_result(i, {"A": "A-1"}), i))
+    assert any("frozen" in p for p in validate(_result(i, {}), i))
+
+
+def test_validate_foreign_opportunity():
+    orders = [order("A"), order("B")]
+    i = inp(orders, [opp("A", 0.0), opp("B", 500.0)])
+    res = _result(i, {"A": "B-0"})
+    assert any("belongs to order B" in p for p in validate(res, i))
+
+
+def test_validate_value_mismatch():
+    orders = [order("A", 5)]
+    i = inp(orders, [opp("A", 0.0)])
+    assert any("value" in p for p in validate(_result(i, {"A": "A-0"}, value=1), i))
