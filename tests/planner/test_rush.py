@@ -7,7 +7,13 @@ import pytest
 
 from planner import access, pipeline, rush
 from planner.model import Assignment, OrderState, Target
-from planner.params import COLLECTION_S, FROZEN_WINDOW_S, HORIZON_H, RUSH_LOOKAHEAD_H
+from planner.params import (
+    COLLECTION_S,
+    FROZEN_WINDOW_S,
+    HORIZON_H,
+    RUSH_LOOKAHEAD_H,
+    RUSH_TARGETED_PAD_S,
+)
 from planner.scenario import REGIONS
 from tests.planner import preset
 
@@ -125,6 +131,43 @@ def test_rush_without_assignments_still_returns_an_order(caplog):
     assert "rush order" in caplog.text
     assert now + FROZEN_WINDOW_S <= order.window_start_s < order.window_end_s
     assert order.window_end_s <= now + RUSH_LOOKAHEAD_H * HOUR
+
+
+def test_targeted_tier_displaces_when_region_windows_only_find_free_slots(monkeypatch):
+    # At 03:00 every region-cluster candidate has a free slot (dry run YES); the targeted tier
+    # aims at one scheduled collection and displaces it.
+    now = preset.ANCHOR_S + 3 * HOUR
+    planned = _planned(now)
+    orders, _states, _opps, _diags, out = planned
+    seen = []
+    real = rush.dryrun.can_we_take
+
+    def spy(cand, *args, **kwargs):
+        answer = real(cand, *args, **kwargs)
+        seen.append((cand, answer.verdict))
+        return answer
+
+    monkeypatch.setattr(rush.dryrun, "can_we_take", spy)
+    order = _pick(now, planned)
+
+    assert len(seen) <= 12
+    picked = [v for c, v in seen if c == order]
+    assert picked and picked[-1] == "YES_WITH_MOVES"
+    earlier = [v for c, v in seen[: seen.index((order, picked[-1]))]]
+    assert earlier and "YES_WITH_MOVES" not in earlier and "YES" in earlier
+    by_id = {o.id: o for o in orders}
+    hit = [
+        a
+        for a in out.cpsat.assignments.values()
+        if by_id[a.order_id].target == order.target
+        and order.window_start_s <= a.start_s
+        and a.end_s <= order.window_end_s
+    ]
+    assert hit, "the targeted candidate covers a scheduled collection at its order's target"
+    assert order.window_end_s - order.window_start_s <= 2 * RUSH_TARGETED_PAD_S + COLLECTION_S
+    assert order.window_start_s >= now + FROZEN_WINDOW_S
+    assert order.priority == 5 and order.id == "RUSH-1"
+    assert order.name.startswith("Rush order, ")
 
 
 @pytest.mark.slow

@@ -7,11 +7,14 @@ densest clusters of a region's collections, using only collections that start at
 now + FROZEN_WINDOW_S (frozen work cannot be displaced) and end inside the lookahead. A window
 is centred on its cluster and clipped to that range.
 
-Up to 6 candidates (top 3 regions, each with its densest and second-densest cluster, the
-second never overlapping the first) are confirmed with a dry run, and the first whose verdict
-is YES_WITH_MOVES wins; then the first YES; then the top candidate unconfirmed (logged).
-Priority 5 is worth 20 scaled points against a move penalty of 1, so a candidate that needs a
-taken slot displaces work by construction.
+Tier one: up to 6 candidates (top 3 regions, each with its densest and second-densest
+cluster, the second never overlapping the first), each confirmed with a dry run; the first
+whose verdict is YES_WITH_MOVES wins. Tier two, when none of those displaces work: up to 6
+candidates aimed at single scheduled collections (that order's target, a window of
+RUSH_TARGETED_PAD_S on each side of the collection), so the rush order needs a taken slot; the
+first YES_WITH_MOVES wins. Then the first YES, then the top candidate unconfirmed (logged). At
+most 12 dry runs per call. Priority 5 is worth 20 scaled points against a move penalty of 1,
+so a candidate that needs a taken slot displaces work by construction.
 """
 
 from __future__ import annotations
@@ -33,9 +36,11 @@ from planner.model import (
 )
 from planner.params import (
     COLLECTION_S,
+    DEFAULT_MAX_OFF_NADIR_DEG,
     FROZEN_WINDOW_S,
     RUSH_CONFIRM_TIME_LIMIT_S,
     RUSH_LOOKAHEAD_H,
+    RUSH_TARGETED_PAD_S,
 )
 from planner.scenario import EARTH_RADIUS_KM, REGIONS, Region
 
@@ -44,6 +49,7 @@ log = logging.getLogger(__name__)
 CLUSTER_S = 2 * 3600.0
 RUSH_PRIORITY = 5
 TOP_REGIONS = 3
+TARGETED_CANDIDATES = 6
 
 
 def _distance_km(a: Target, lat_deg: float, lon_deg: float) -> float:
@@ -117,7 +123,7 @@ def pick_rush_order(
     assignments is the current plan (a mapping by order id or an iterable). Only collections of
     orders that are SCHEDULED or MOVED in states count. Pure: nothing is persisted.
     """
-    items = assignments.values() if isinstance(assignments, Mapping) else assignments
+    items = list(assignments.values() if isinstance(assignments, Mapping) else assignments)
     by_id = {o.id: o for o in orders}
     horizon_end = now_s + RUSH_LOOKAHEAD_H * 3600.0
     lo = now_s + FROZEN_WINDOW_S
@@ -155,12 +161,13 @@ def pick_rush_order(
         if counts[r.name] > 0
         for w0, w1 in cluster_windows(starts[r.name], lo, horizon_end)
     ]
-    if not candidates:
+    targeted = _targeted(items, states, by_id, ranked, order_id, lo, horizon_end)
+    if not candidates and not targeted:
         log.warning("rush order: no scheduled collections to aim at; using %s", ranked[0].name)
         return make(ranked[0], lo, lo + CLUSTER_S)
 
     first_yes: OrderSpec | None = None
-    for cand in candidates:
+    for cand in [*candidates, *targeted]:
         answer = dryrun.can_we_take(
             cand,
             orders,
@@ -180,7 +187,60 @@ def pick_rush_order(
         log.warning("rush order: no candidate displaces work; taking a free slot")
         return first_yes
     log.warning("rush order: no candidate confirmed; using the top one unconfirmed")
-    return candidates[0]
+    return (candidates or targeted)[0]
+
+
+def _targeted(
+    items: Iterable[Assignment],
+    states: dict[str, OrderState],
+    by_id: dict[str, OrderSpec],
+    ranked: list[Region],
+    order_id: str,
+    lo: float,
+    hi: float,
+) -> list[OrderSpec]:
+    """Second tier: aim at one scheduled collection, at its order's target, with a window of
+    RUSH_TARGETED_PAD_S on each side of it (clipped to [lo, hi]).
+
+    Eligible: collections of SCHEDULED or MOVED orders below priority 5, not frozen (start at or
+    after lo), whole collection inside [lo, hi], off-nadir within the rush order's limit. Ranked
+    by region (busiest first, open area last), then lowest order value, earliest start, order id.
+    At most TARGETED_CANDIDATES.
+    """
+    rank = {r.name: k for k, r in enumerate(ranked)}
+    pool = []
+    for a in items:
+        order = by_id.get(a.order_id)
+        state = states.get(a.order_id)
+        if order is None or state is None or state.status not in ("SCHEDULED", "MOVED"):
+            continue
+        if order.priority >= RUSH_PRIORITY or a.off_nadir_deg > DEFAULT_MAX_OFF_NADIR_DEG:
+            continue
+        if a.start_s < lo or a.start_s + COLLECTION_S > hi:
+            continue
+        region = region_of(order.target, tuple(ranked))
+        key = (
+            rank[region.name] if region is not None else len(ranked),
+            order.value,
+            a.start_s,
+            order.id,
+        )
+        pool.append((key, a, order, region))
+    pool.sort(key=lambda item: item[0])
+    out = []
+    for _key, a, order, region in pool[:TARGETED_CANDIDATES]:
+        where = region.name if region is not None else "open area"
+        out.append(
+            OrderSpec(
+                id=order_id,
+                name=f"Rush order, {where}",
+                target=order.target,
+                window_start_s=max(a.start_s - RUSH_TARGETED_PAD_S, lo),
+                window_end_s=min(a.end_s + RUSH_TARGETED_PAD_S, hi),
+                priority=RUSH_PRIORITY,
+            )
+        )
+    return out
 
 
 __all__ = ["cluster_windows", "pick_rush_order", "region_of"]
