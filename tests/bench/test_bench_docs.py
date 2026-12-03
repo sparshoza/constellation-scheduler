@@ -114,3 +114,23 @@ def test_chart_renders_without_dashes_or_nan():
     svg = chart.render({"rows": [_row(100, bound=200.0), _row(5000, bound=None)]})
     assert "nan" not in svg.lower()
     assert "\u2014" not in svg
+
+
+def test_write_docs_includes_phases_file_when_present(tmp_path):
+    import json
+
+    from bench.run import write_docs
+
+    (tmp_path / "benchmarks_phases.json").write_text(json.dumps(_phases()), encoding="utf-8")
+    write_docs(_data([_row(100, bound=200.0)]), tmp_path)
+    text = (tmp_path / "benchmarks.md").read_text(encoding="utf-8")
+    assert "Where CP-SAT time goes" in text
+    assert "Test CPU A" in text
+    assert (tmp_path / "benchmarks.svg").exists()
+
+
+def test_write_docs_without_phases_file_omits_section(tmp_path):
+    from bench.run import write_docs
+
+    write_docs(_data([_row(100, bound=200.0)]), tmp_path)
+    assert "Where CP-SAT time goes" not in (tmp_path / "benchmarks.md").read_text(encoding="utf-8")

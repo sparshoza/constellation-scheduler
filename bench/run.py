@@ -406,6 +406,16 @@ def _row_md(r: dict) -> str:
     )
 
 
+def write_docs(data: dict, docs: Path) -> None:
+    """Write benchmarks.svg and benchmarks.md into docs, merging docs/benchmarks_phases.json
+    (stamped with its own hardware) when it exists."""
+    docs.mkdir(exist_ok=True)
+    chart.write_svg(data, docs / "benchmarks.svg")
+    phases_path = docs / "benchmarks_phases.json"
+    phases = json.loads(phases_path.read_text(encoding="utf-8")) if phases_path.exists() else None
+    (docs / "benchmarks.md").write_text(render_docs(data, phases), encoding="utf-8", newline="\n")
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--sizes", type=int, nargs="+", default=[100, 1000, 5000])
@@ -471,10 +481,7 @@ def main(argv: list[str] | None = None) -> None:
     print(f"wrote {path}", flush=True)
 
     if not args.no_docs:
-        docs = ROOT / "docs"
-        docs.mkdir(exist_ok=True)
-        chart.write_svg(data, docs / "benchmarks.svg")
-        (docs / "benchmarks.md").write_text(render_docs(data), encoding="utf-8", newline="\n")
+        write_docs(data, ROOT / "docs")
         print("wrote docs/benchmarks.md and docs/benchmarks.svg", flush=True)
 
 
