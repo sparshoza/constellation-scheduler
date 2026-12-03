@@ -1,0 +1,213 @@
+type Assignment {
+  orderId: String!
+  opportunityId: String!
+  satId: String!
+  start: DateTime!
+  end: DateTime!
+  offNadirDeg: Float!
+}
+
+type CapacityBucket {
+  satId: String!
+  start: DateTime!
+  end: DateTime!
+  planned: Int!
+  limit: Int!
+}
+
+type Compare {
+  cpsat: PlanSummary
+  greedy: PlanSummary
+}
+
+"""Date with time (isoformat)"""
+scalar DateTime
+
+type DryRunAnswer {
+  verdict: Verdict!
+  assignment: Assignment
+  moved: [String!]!
+  bumped: [String!]!
+  reason: Reason!
+}
+
+type GroundTrack {
+  satId: String!
+  points: [TrackPoint!]!
+}
+
+type IdempotencyConflict {
+  key: String!
+  orderId: String!
+  message: String!
+}
+
+"""
+The `JSON` scalar type represents JSON values as specified by [ECMA-404](https://ecma-international.org/wp-content/uploads/ECMA-404_2nd_edition_december_2017.pdf).
+"""
+scalar JSON @specifiedBy(url: "https://ecma-international.org/wp-content/uploads/ECMA-404_2nd_edition_december_2017.pdf")
+
+input KeyedOrderInput {
+  key: String!
+  input: OrderInput!
+}
+
+type Mutation {
+  submitOrder(key: String!, input: OrderInput!): SubmitOrderResult!
+  submitOrders(items: [KeyedOrderInput!]!): [SubmitOrderResult!]!
+
+  """Runs CP-SAT, and greedy on the same input for comparison."""
+  runSchedule: RunScheduleResult!
+  addRushOrder: SubmitOrderResult!
+  resetSandbox: Sandbox!
+}
+
+type Opportunity {
+  id: String!
+  satId: String!
+  start: DateTime!
+  end: DateTime!
+  offNadirDeg: Float!
+}
+
+type OrbitSnapshot {
+  source: String!
+  fetchedAt: DateTime!
+  epochMin: DateTime!
+  epochMax: DateTime!
+}
+
+type Order {
+  id: String!
+  name: String!
+  lat: Float!
+  lon: Float!
+  windowStart: DateTime!
+  windowEnd: DateTime!
+  priority: Int!
+  maxOffNadir: Float!
+  status: OrderStatus!
+  reason: Reason
+
+  """The order's slot in the current plan, if it has one."""
+  assignment: Assignment
+  opportunities: [Opportunity!]!
+  events: [OrderEvent!]!
+}
+
+type OrderEvent {
+  fromStatus: OrderStatus!
+  toStatus: OrderStatus!
+  reasonCode: String!
+  at: DateTime!
+}
+
+"""A synthetic order. Times are UTC and must carry a UTC offset."""
+input OrderInput {
+  name: String!
+  lat: Float!
+  lon: Float!
+  windowStart: DateTime!
+  windowEnd: DateTime!
+  priority: Int!
+  maxOffNadir: Float! = 30
+}
+
+enum OrderStatus {
+  SUBMITTED
+  SCHEDULED
+  MOVED
+  REJECTED
+}
+
+type Plan {
+  id: ID!
+  solver: String!
+  status: String!
+  value: Int!
+  objective: Float
+  bestBound: Float
+  solveMs: Float!
+  summary: String!
+  createdAt: DateTime!
+  assignments: [Assignment!]!
+}
+
+type PlanSummary {
+  value: Int!
+  scheduledCount: Int!
+  solveMs: Float!
+  status: String!
+}
+
+type Query {
+  sandbox: Sandbox!
+
+  """The fleet of the sandbox's orbit snapshot."""
+  fleet: [Satellite!]!
+  orbitSnapshot: OrbitSnapshot!
+  orders(status: OrderStatus = null): [Order!]!
+  order(id: String!): Order
+
+  """The latest CP-SAT plan, or null before the first run."""
+  plan: Plan
+
+  """The latest CP-SAT and greedy plans side by side."""
+  compare: Compare
+  capacity(bucketHours: Int! = 6): [CapacityBucket!]!
+  groundTracks(satIds: [String!]!, fromTime: DateTime!, toTime: DateTime!, stepSeconds: Int! = 60): [GroundTrack!]!
+
+  """Dry run: could the sandbox take this order? Stores nothing."""
+  canWeTake(input: OrderInput!): DryRunAnswer!
+}
+
+type RateLimited {
+  retryAfterSeconds: Float!
+}
+
+type Reason {
+  code: String!
+  text: String!
+  facts: JSON!
+}
+
+union RunScheduleResult = Plan | RateLimited
+
+type Sandbox {
+  id: ID!
+  expiresAt: DateTime!
+  createdFresh: Boolean!
+}
+
+type SandboxFull {
+  limit: Int!
+  message: String!
+}
+
+"""A satellite of the fleet, with the public orbit it is propagated from."""
+type Satellite {
+  satId: String!
+  orbitName: String!
+  norad: Int!
+  epoch: DateTime!
+}
+
+union SubmitOrderResult = Order | IdempotencyConflict | ValidationError | SandboxFull
+
+type TrackPoint {
+  """Unix seconds, UTC."""
+  t: Float!
+  lat: Float!
+  lon: Float!
+}
+
+type ValidationError {
+  field: String!
+  message: String!
+}
+
+enum Verdict {
+  YES
+  YES_WITH_MOVES
+  NO
+}

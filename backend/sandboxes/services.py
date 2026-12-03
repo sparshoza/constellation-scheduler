@@ -386,6 +386,13 @@ def _load(sb: Sandbox) -> _World:
     )
 
 
+def order_opportunities(sb: Sandbox, row: Order) -> list[Opportunity]:
+    """The stored, unwindowed opportunities of one order of the sandbox."""
+    if row.from_preset:
+        return _preset_data(sb.preset_id).opps[row.order_id]
+    return [serde.opportunity_from_json(d) for d in row.opportunities_json or []]
+
+
 def _current_slots(world: _World) -> list[Slot]:
     """The current plan: each SCHEDULED or MOVED order on its stored opportunity."""
     out = []
@@ -721,6 +728,7 @@ __all__ = [
     "get_or_create_sandbox",
     "ground_tracks",
     "horizon_end",
+    "order_opportunities",
     "purge_expired",
     "reset",
     "run_schedule",

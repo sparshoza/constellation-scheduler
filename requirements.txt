@@ -4,12 +4,16 @@ absl-py==2.5.1
     # via ortools
 asgiref==3.13.0
     # via django
+cross-web==0.9.0
+    # via strawberry-graphql
 dj-database-url==3.1.2
     # via constellation-scheduler
 django==6.1.4
     # via
     #   constellation-scheduler
     #   dj-database-url
+graphql-core==3.3.2
+    # via strawberry-graphql
 immutabledict==4.3.1
     # via ortools
 numpy==2.5.5
@@ -19,6 +23,8 @@ numpy==2.5.5
     #   pandas
 ortools==9.15.6755
     # via constellation-scheduler
+packaging==26.4
+    # via strawberry-graphql
 pandas==3.1.2
     # via ortools
 protobuf==6.33.6
@@ -28,7 +34,9 @@ psycopg==3.3.9
 psycopg-binary==3.3.9 ; implementation_name != 'pypy'
     # via psycopg
 python-dateutil==4.0.0
-    # via pandas
+    # via
+    #   pandas
+    #   strawberry-graphql
 python-dotenv==1.2.4
     # via constellation-scheduler
 pyyaml==6.0.4
@@ -37,10 +45,14 @@ sgp4==2.27
     # via constellation-scheduler
 sqlparse==0.6.1
     # via django
+strawberry-graphql==0.345.0
+    # via constellation-scheduler
 typing-extensions==4.16.0
     # via
+    #   cross-web
     #   ortools
     #   psycopg
+    #   strawberry-graphql
 tzdata==2026.6
     # via
     #   django
