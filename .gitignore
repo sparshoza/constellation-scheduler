@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+staticfiles/
+
+# Node
+node_modules/
+web/dist/
+web/test-results/
+web/playwright-report/
+*.tsbuildinfo
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Deploy
+.vercel/
+
+# Local orbit cache and benchmark raw output (published results live in docs/benchmarks.md)
+.cache/
+bench/results/
+
+# Local working notes (not part of the product)
+.claude/
+CLAUDE.md
+PRODUCT.md
+DESIGN.md
+.impeccable/
+.superpowers/
+
+# Launch video output (copied to the portfolio site)
+brag-output/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
