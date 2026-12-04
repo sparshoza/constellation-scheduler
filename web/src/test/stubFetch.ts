@@ -5,9 +5,12 @@ export type Routes = Record<string, unknown | ((variables: Record<string, unknow
 
 /**
  * Stub `fetch` with a fake GraphQL server: each request is answered with the data its operation
- * name maps to. Returns the mock so a test can read the calls.
+ * name maps to. StartSession, which the client sends first when it holds no sandbox id, answers
+ * with the sandbox unless the test routes it. Returns the mock so a test can read the calls.
  */
-export function stubGraphql(routes: Routes, sandboxId = "sb-1") {
+export function stubGraphql(input: Routes, sandboxId = "sb-1") {
+  const session = { sandbox: { id: sandboxId, expiresAt: "2026-12-04T12:00:00+00:00", createdFresh: true } };
+  const routes: Routes = { StartSession: session, ...input };
   const mock = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, unknown> };
     const name = /(?:query|mutation)\s+(\w+)/.exec(body.query)?.[1] ?? "";
@@ -22,10 +25,12 @@ export function stubGraphql(routes: Routes, sandboxId = "sb-1") {
   return mock;
 }
 
-/** The operation names the stub was asked for, in order. */
+/** The operation names the stub was asked for, in order, leaving out the client's StartSession. */
 export function operations(mock: ReturnType<typeof stubGraphql>): string[] {
-  return mock.mock.calls.map(([, init]) => {
-    const body = JSON.parse(String(init?.body)) as { query: string };
-    return /(?:query|mutation)\s+(\w+)/.exec(body.query)?.[1] ?? "";
-  });
+  return mock.mock.calls
+    .map(([, init]) => {
+      const body = JSON.parse(String(init?.body)) as { query: string };
+      return /(?:query|mutation)\s+(\w+)/.exec(body.query)?.[1] ?? "";
+    })
+    .filter((name) => name !== "StartSession");
 }

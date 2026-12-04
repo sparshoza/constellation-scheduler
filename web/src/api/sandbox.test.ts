@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ShellDocument } from "@/gql/graphql";
+import { OrdersDocument, ShellDocument } from "@/gql/graphql";
 import { GqlError, gqlRequest, resetClientStateForTests } from "./client";
 import { SANDBOX_KEY, onSandboxRenewed, resetSandboxStateForTests } from "./sandbox";
 
@@ -181,5 +181,38 @@ describe("errors", () => {
     fetchMock.mockResolvedValueOnce(respond({ status: 502, body: { detail: "bad gateway" } }));
 
     await expect(gqlRequest(ShellDocument)).rejects.toMatchObject({ code: "HTTP", status: 502 });
+  });
+});
+
+describe("session start", () => {
+  it("asks for the sandbox first when a first request has no id and does not start a session", async () => {
+    fetchMock.mockResolvedValueOnce(
+      respond({ id: "sb-1", created: true, body: { data: { sandbox: { id: "sb-1", expiresAt: "", createdFresh: true } } } }),
+    );
+    fetchMock.mockResolvedValueOnce(respond({ id: "sb-1", body: { data: { orders: [] } } }));
+
+    const out = await gqlRequest(OrdersDocument, {});
+
+    expect(out).toEqual({ orders: [] });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const first = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as { query: string };
+    expect(first.query).toContain("StartSession");
+    expect(sentId(0)).toBeNull();
+    expect(sentId(1)).toBe("sb-1");
+  });
+
+  it("sends a session-starting request as it is", async () => {
+    fetchMock.mockResolvedValueOnce(respond({ id: "sb-1", created: true }));
+    await gqlRequest(ShellDocument);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("with a stored id sends the request itself, so an expired id is renewed by any first request", async () => {
+    localStorage.setItem(SANDBOX_KEY, "sb-old");
+    fetchMock.mockResolvedValueOnce(respond({ id: "sb-new", created: true, body: { data: { orders: [] } } }));
+    await gqlRequest(OrdersDocument, {});
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(sentId(0)).toBe("sb-old");
+    expect(localStorage.getItem(SANDBOX_KEY)).toBe("sb-new");
   });
 });

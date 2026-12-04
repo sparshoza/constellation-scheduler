@@ -25,7 +25,7 @@ it("shows each satellite's percent full and free slots, and the fleet total per 
   expect(within(days).getByText("Sat 5 Dec").closest("li")).toHaveTextContent("50% full, 12 free");
   expect(screen.getByText("Free means free capacity, not guaranteed access over a given place.")).toBeInTheDocument();
   expect(operations(mock)).toEqual(["Capacity"]);
-  expect(JSON.parse(String(mock.mock.calls[0]?.[1]?.body)).variables).toEqual({ bucketHours: 6 });
+  expect(JSON.parse(String(mock.mock.calls.at(-1)?.[1]?.body)).variables).toEqual({ bucketHours: 6 });
   expect(container.innerHTML).not.toContain("\u2014");
 });
 

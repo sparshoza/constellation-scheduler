@@ -8,6 +8,7 @@ from functools import cached_property
 from django.http import HttpRequest
 from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
+from graphql import GraphQLError
 from strawberry.django.views import GraphQLView, TemporalHttpResponse
 
 from backend.fleet.models import OrbitSnapshot
@@ -16,6 +17,10 @@ from backend.sandboxes.models import Sandbox
 
 SANDBOX_HEADER = "X-Sandbox-Id"
 CREATED_HEADER = "X-Sandbox-Created"
+NO_SANDBOX = (
+    "This request names no sandbox. Ask for the sandbox field to start a session, then send its "
+    "id in the X-Sandbox-Id header."
+)
 
 
 def utcnow() -> datetime:
@@ -30,12 +35,17 @@ class Context:
         self.request = request
         self.response = response
         self.now = utcnow()
+        # Set per operation by schema.SessionGate.
+        self.may_start_session = False
 
     @cached_property
     def _found(self) -> tuple[Sandbox, bool]:
-        sandbox, created = services.get_or_create_sandbox(
-            self.request.headers.get(SANDBOX_HEADER), self.now
-        )
+        """The sandbox the request names (a fresh one if it is unknown or expired). A request
+        that names none gets one only from an operation that starts a session."""
+        sent = self.request.headers.get(SANDBOX_HEADER)
+        if not sent and not self.may_start_session:
+            raise GraphQLError(NO_SANDBOX, extensions={"code": "NO_SANDBOX"})
+        sandbox, created = services.get_or_create_sandbox(sent, self.now)
         self.response[SANDBOX_HEADER] = str(sandbox.id)
         if created:
             self.response[CREATED_HEADER] = "1"
@@ -62,4 +72,6 @@ class SandboxGraphQLView(GraphQLView):
 
 
 def graphql_view(schema) -> object:
-    return csrf_exempt(SandboxGraphQLView.as_view(schema=schema, graphql_ide=None))
+    return csrf_exempt(
+        SandboxGraphQLView.as_view(schema=schema, graphql_ide=None, allow_queries_via_get=False)
+    )

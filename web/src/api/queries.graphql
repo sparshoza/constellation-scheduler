@@ -40,6 +40,15 @@ fragment OrderFields on Order {
   }
 }
 
+# Starts a session: the only operation that may create a sandbox for a request with no sandbox id.
+query StartSession {
+  sandbox {
+    id
+    expiresAt
+    createdFresh
+  }
+}
+
 query Shell {
   sandbox {
     id

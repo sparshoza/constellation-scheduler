@@ -7,6 +7,7 @@ backend.gql.context.utcnow, so every request sees a time the test chose.
 from __future__ import annotations
 
 import json
+import re
 import statistics
 import subprocess
 import sys
@@ -15,8 +16,11 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+import strawberry
+from strawberry.extensions import QueryDepthLimiter
 
 from backend.gql import context as gql_context
+from backend.gql import schema as gql_schema
 from backend.sandboxes import services
 from backend.sandboxes.models import Order, OrderEvent, Plan, Sandbox
 from planner.params import HORIZON_H, MIN_RUN_INTERVAL_S
@@ -55,6 +59,9 @@ mutation { runSchedule {
 """
 
 
+START = "query StartSession { sandbox { id expiresAt createdFresh } }"
+
+
 class Clock:
     def __init__(self):
         self.now = NOW
@@ -77,7 +84,22 @@ class Api:
         self.sandbox_id: str | None = None
         self.last = None
 
-    def post(self, query: str, variables: dict | None = None, sandbox_id: str | None = None):
+    def start(self) -> str:
+        """Start a session the way the web app does: ask for the sandbox, keep its id."""
+        self.post(START)
+        assert self.sandbox_id
+        return self.sandbox_id
+
+    def post(
+        self,
+        query: str,
+        variables: dict | None = None,
+        sandbox_id: str | None = None,
+        start: bool = True,
+    ):
+        asks_for_sandbox = re.search(r"\bsandbox\s*\{", query) is not None
+        if start and sandbox_id is None and self.sandbox_id is None and not asks_for_sandbox:
+            self.start()
         headers = {}
         sid = sandbox_id or self.sandbox_id
         if sid:
@@ -147,7 +169,7 @@ def test_new_sandbox_header(api):
 
 @pytest.mark.django_db
 def test_headers_are_not_needed_for_introspection(api):
-    body = api.post("{ __schema { queryType { name } } }")
+    body = api.post("{ __schema { queryType { name } } }", start=False)
     assert body["data"]["__schema"]["queryType"]["name"] == "Query"
     assert Sandbox.objects.count() == 0
 
@@ -521,3 +543,166 @@ def test_warm_queries_fast(api, capsys):
     with capsys.disabled():
         print(f"\nwarm GraphQL ({count} orders), median of 5, ms: {timings}")
     assert timings["orders"] < 200 and timings["plan"] < 200, timings
+
+
+# Cost limits on the public endpoint ----------------------------------------------------------
+
+
+def _codes(body: dict) -> list[str]:
+    return [e.get("extensions", {}).get("code", "") for e in body.get("errors", [])]
+
+
+def _messages(body: dict) -> str:
+    return " ".join(e["message"] for e in body.get("errors", []))
+
+
+@pytest.mark.django_db
+def test_header_less_request_only_starts_a_session_by_asking_for_the_sandbox(api):
+    body = api.post("{ orders { id } }", start=False)
+    assert "NO_SANDBOX" in _codes(body), body
+    assert "X-Sandbox-Id" not in api.last.headers
+    assert Sandbox.objects.count() == 0
+    body = api.post("mutation { runSchedule { __typename } }", start=False)
+    assert "NO_SANDBOX" in _codes(body)
+    assert Sandbox.objects.count() == 0 and Plan.objects.count() == 0
+
+    sid = api.start()
+    assert api.last.headers["X-Sandbox-Created"] == "1"
+    assert Sandbox.objects.filter(id=sid).count() == 1
+    assert api.data("{ orders { id } }")["orders"]
+
+
+@pytest.mark.django_db
+def test_unknown_id_still_gets_a_fresh_sandbox(api):
+    body = api.post("{ orders { id } }", sandbox_id="00000000-0000-4000-8000-000000000000")
+    assert "errors" not in body
+    assert api.last.headers["X-Sandbox-Created"] == "1"
+
+
+@pytest.mark.django_db
+def test_aliases_are_limited(api):
+    api.start()
+    many = "{ " + " ".join(f"a{k}: fleet {{ satId }}" for k in range(3)) + " }"
+    body = api.post(many)
+    assert body.get("data") is None
+    assert "aliases" in _messages(body).lower()
+
+
+@strawberry.type
+class DepthNode:
+    @strawberry.field
+    def child(self) -> DepthNode:
+        return DepthNode()
+
+
+@strawberry.type
+class DepthQuery:
+    @strawberry.field
+    def node(self) -> DepthNode:
+        return DepthNode()
+
+
+def test_depth_is_limited():
+    # The schema nests two levels at most today, so the limit is shown on a recursive type.
+    assert any(isinstance(e, QueryDepthLimiter) for e in gql_schema.schema.extensions)
+    limited = strawberry.Schema(DepthQuery, extensions=[QueryDepthLimiter(gql_schema.MAX_DEPTH)])
+    nested = "{ node { __typename } }"
+    for _ in range(gql_schema.MAX_DEPTH - 1):
+        nested = nested.replace("__typename", "child { __typename }")
+    assert limited.execute_sync(nested).errors is None
+    deeper = limited.execute_sync(nested.replace("__typename", "child { __typename }"))
+    assert deeper.errors and "depth" in deeper.errors[0].message
+
+
+@pytest.mark.django_db
+def test_tokens_are_limited(api):
+    api.start()
+    big = "{ fleet { " + "satId " * 500 + "} }"
+    body = api.post(big)
+    assert body.get("data") is None
+    assert "token" in _messages(body).lower()
+
+
+TWO_SOLVES = [
+    "mutation { runSchedule { __typename } addRushOrder { __typename } }",
+    "mutation { a: runSchedule { __typename } b: runSchedule { __typename } }",
+    "mutation { ...M } fragment M on Mutation { runSchedule { __typename } resetSandbox { id } }",
+    "query Q($i: OrderInput!) { canWeTake(input: $i) { verdict } "
+    "... on Query { b: canWeTake(input: $i) { verdict } } }",
+]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("query", TWO_SOLVES)
+def test_one_costly_field_per_operation(api, query):
+    api.start()
+    orders_before = Order.objects.count()
+    body = api.post(query, {"i": order_input()} if "$i" in query else None)
+    assert body.get("data") is None, body
+    assert "TOO_COSTLY" in _codes(body), body
+    assert "at most one" in _messages(body)
+    assert Plan.objects.count() == 0 and Order.objects.count() == orders_before
+
+
+@pytest.mark.django_db
+def test_queries_over_get_are_refused(api):
+    api.start()
+    response = api.client.get(
+        "/graphql", {"query": "{ orders { id } }"}, HTTP_X_SANDBOX_ID=api.sandbox_id
+    )
+    assert response.status_code in (400, 405)
+    assert b"orders" not in response.content or b"errors" in response.content
+
+
+def _web_operations() -> dict[str, str]:
+    """Each operation in the web app's queries.graphql with the fragments it uses."""
+    from graphql import FragmentDefinitionNode, OperationDefinitionNode, parse, print_ast
+    from graphql.language import Visitor, visit
+
+    doc = parse((REPO / "web" / "src" / "api" / "queries.graphql").read_text(encoding="utf-8"))
+    frags = {d.name.value: d for d in doc.definitions if isinstance(d, FragmentDefinitionNode)}
+
+    def used(node, acc: set[str]) -> set[str]:
+        class Spreads(Visitor):
+            def enter_fragment_spread(self, n, *_args):
+                if n.name.value not in acc:
+                    acc.add(n.name.value)
+                    used(frags[n.name.value], acc)
+
+        visit(node, Spreads())
+        return acc
+
+    out = {}
+    for op in doc.definitions:
+        if isinstance(op, OperationDefinitionNode):
+            parts = [print_ast(op), *(print_ast(frags[n]) for n in sorted(used(op, set())))]
+            out[op.name.value] = "\n".join(parts)
+    return out
+
+
+@pytest.mark.django_db
+def test_every_web_operation_passes_the_limits(api):
+    ops = _web_operations()
+    assert {"StartSession", "Shell", "RunSchedule", "CanWeTake"} <= set(ops)
+    start = api.post(ops["StartSession"], start=False)
+    assert "errors" not in start and api.sandbox_id
+    later = (NOW + timedelta(hours=1)).isoformat()
+    variables = {
+        "Orders": {"status": None},
+        "OrderDetail": {"id": "ORD-0001"},
+        "Capacity": {"bucketHours": 6},
+        "GroundTracks": {
+            "satIds": ["SAT-01"],
+            "fromTime": NOW.isoformat(),
+            "toTime": later,
+            "stepSeconds": 60,
+        },
+        "CanWeTake": {"input": order_input()},
+        "SubmitOrder": {"key": "web-op", "input": order_input()},
+    }
+    order = [n for n in ops if n not in ("StartSession", "RunSchedule", "ResetSandbox")]
+    for name in [*order, "RunSchedule", "ResetSandbox"]:
+        if name == "RunSchedule":
+            api.clock.advance(RUN_GAP)
+        body = api.post(ops[name], variables.get(name))
+        assert "errors" not in body, (name, body)

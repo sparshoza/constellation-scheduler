@@ -1,5 +1,6 @@
 import type { TypedDocumentNode } from "@graphql-typed-document-node/core";
-import { print } from "graphql";
+import { Kind, print, type DocumentNode } from "graphql";
+import { StartSessionDocument } from "@/gql/graphql";
 import { SANDBOX_HEADER, currentSandboxId, rememberSandbox } from "./sandbox";
 
 export const GRAPHQL_URL = "/graphql";
@@ -30,6 +31,8 @@ export class GqlError extends Error {
 // not the browser holds a sandbox id. With no id it creates the sandbox; with an expired id it gets
 // the replacement. Either way the requests behind it then carry one good id, so parallel queries
 // on load make one sandbox, not one each. The gate opens once a response names a sandbox.
+// The server creates a sandbox for a request without an id only when the operation asks for the
+// sandbox field, so with no id a first request that does not ask for it goes after StartSession.
 let gateOpen = false;
 let firstRequest: Promise<unknown> | null = null;
 
@@ -70,6 +73,15 @@ async function send<TResult>(query: string, variables: unknown): Promise<TResult
   return body.data;
 }
 
+/** True when the operation asks for the sandbox field at its root, which starts a session. */
+function startsSession(doc: DocumentNode): boolean {
+  return doc.definitions.some(
+    (d) =>
+      d.kind === Kind.OPERATION_DEFINITION &&
+      d.selectionSet.selections.some((s) => s.kind === Kind.FIELD && s.name.value === "sandbox"),
+  );
+}
+
 /** Send one typed operation to the API, carrying the visitor's sandbox id. */
 export async function gqlRequest<TResult, TVars>(
   doc: TypedDocumentNode<TResult, TVars>,
@@ -81,6 +93,16 @@ export async function gqlRequest<TResult, TVars>(
   while (!gateOpen) {
     if (firstRequest) {
       await firstRequest.catch(() => undefined);
+      continue;
+    }
+    if (currentSandboxId() === null && !startsSession(doc)) {
+      const starting = send(print(StartSessionDocument), {});
+      firstRequest = starting;
+      try {
+        await starting;
+      } finally {
+        firstRequest = null;
+      }
       continue;
     }
     const pending = send<TResult>(query, vars);

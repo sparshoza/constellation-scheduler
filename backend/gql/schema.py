@@ -3,12 +3,31 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
 from datetime import UTC, datetime
 
 import strawberry
 from django.db.models import Count
-from graphql import GraphQLError
-from strawberry.extensions import MaskErrors
+from graphql import (
+    FieldNode,
+    FragmentDefinitionNode,
+    FragmentSpreadNode,
+    GraphQLError,
+    InlineFragmentNode,
+    OperationDefinitionNode,
+    OperationType,
+    SelectionSetNode,
+    ValidationRule,
+)
+from graphql.utilities import get_operation_ast
+from strawberry.extensions import (
+    AddValidationRules,
+    MaskErrors,
+    MaxAliasesLimiter,
+    MaxTokensLimiter,
+    QueryDepthLimiter,
+    SchemaExtension,
+)
 
 from backend.fleet.services import fleet_for_snapshot
 from backend.gql import types as t
@@ -220,4 +239,81 @@ def _mask_unexpected() -> MaskErrors:
     )
 
 
-schema = Schema(query=Query, mutation=Mutation, extensions=[_mask_unexpected])
+# Cost limits for a public endpoint. The web app's operations (web/src/api/queries.graphql) use
+# no aliases, nest two levels deep and are under 120 tokens; these limits leave a little room.
+MAX_ALIASES = 2
+MAX_DEPTH = 3
+MAX_TOKENS = 400
+# Root fields that run a solve, compute access or write a batch. One per operation.
+COSTLY_FIELDS = frozenset(
+    {"runSchedule", "addRushOrder", "canWeTake", "submitOrder", "submitOrders", "resetSandbox"}
+)
+TOO_COSTLY = (
+    "Ask for at most one of runSchedule, addRushOrder, canWeTake, submitOrder, submitOrders "
+    "and resetSandbox per request."
+)
+
+
+def _root_fields(
+    selections: SelectionSetNode, fragments: dict[str, FragmentDefinitionNode], seen: set[str]
+) -> Iterator[FieldNode]:
+    """The root fields an operation selects, through fragment spreads and inline fragments."""
+    for sel in selections.selections:
+        if isinstance(sel, FieldNode):
+            yield sel
+        elif isinstance(sel, InlineFragmentNode):
+            yield from _root_fields(sel.selection_set, fragments, seen)
+        elif isinstance(sel, FragmentSpreadNode) and sel.name.value not in seen:
+            seen.add(sel.name.value)
+            frag = fragments.get(sel.name.value)
+            if frag is not None:
+                yield from _root_fields(frag.selection_set, fragments, seen)
+
+
+def _fragments(document) -> dict[str, FragmentDefinitionNode]:
+    return {d.name.value: d for d in document.definitions if isinstance(d, FragmentDefinitionNode)}
+
+
+class OneCostlyField(ValidationRule):
+    """Refuses an operation that selects more than one costly root field (aliases count)."""
+
+    def enter_operation_definition(self, node: OperationDefinitionNode, *_args) -> None:
+        fields = _root_fields(node.selection_set, _fragments(self.context.document), set())
+        costly = [f for f in fields if f.name.value in COSTLY_FIELDS]
+        if len(costly) > 1:
+            self.report_error(
+                GraphQLError(TOO_COSTLY, nodes=costly, extensions={"code": "TOO_COSTLY"})
+            )
+
+
+class SessionGate(SchemaExtension):
+    """Tells the context whether this operation may start a session: only a query that asks for
+    the sandbox field may create one for a request that names no sandbox."""
+
+    def on_execute(self):
+        ctx = self.execution_context
+        op = get_operation_ast(ctx.graphql_document, ctx.operation_name)
+        starts = (
+            op is not None
+            and op.operation == OperationType.QUERY
+            and any(
+                f.name.value == "sandbox"
+                for f in _root_fields(op.selection_set, _fragments(ctx.graphql_document), set())
+            )
+        )
+        ctx.context.may_start_session = starts
+        yield
+
+
+schema = Schema(
+    query=Query,
+    mutation=Mutation,
+    extensions=[
+        _mask_unexpected,
+        MaxTokensLimiter(MAX_TOKENS),
+        MaxAliasesLimiter(MAX_ALIASES),
+        QueryDepthLimiter(MAX_DEPTH),
+        AddValidationRules([OneCostlyField]),
+        SessionGate,
+    ],
+)
