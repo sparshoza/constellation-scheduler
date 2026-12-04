@@ -2,7 +2,14 @@
 
 A reason is a code, plain JSON facts and a sentence. Every code has a condition (spec 7.8) and
 check_reason tests it from the solve inputs alone, so a reason that is not literally true is
-caught. Times read "HH:MM UTC", with the weekday in front when the day differs from now's.
+caught. Times always read "Fri 14:02 UTC": the sentence is stored and read later.
+
+Planned interval: a plan covers [now, horizon end], so an order is planned over
+[max(window start, now), min(window end, horizon end)]. Rejection sentences claim only that
+interval: when the window starts before now the facts carry from_s (the plan's now) and the
+sentence says "from <time>"; when it ends after the horizon the facts carry to_s and the
+sentence names the end of the plan horizon. An unassigned SUBMITTED order whose window runs past
+the horizon stays SUBMITTED with PAST_HORIZON when defer is on (DEFER_ORDERS_PAST_HORIZON).
 
 Blockers: for an opportunity P of order O, the orders in the plan that stand in P's way, with O
 itself left out (an order never blocks its own old slot). A blocker is of kind "conflict" when
@@ -19,6 +26,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from planner import params
 from planner.conflicts import Placement, in_conflict
 from planner.lifecycle import next_status
 from planner.model import (
@@ -44,6 +52,7 @@ CODES: dict[str, frozenset[str]] = {
     "REJECTED_DARK": frozenset({"REJECTED"}),
     "REJECTED_TAKEN": frozenset({"REJECTED"}),
     "BUMPED": frozenset({"REJECTED"}),
+    "PAST_HORIZON": frozenset({"SUBMITTED"}),
 }
 _ASSIGNED = frozenset({"SCHEDULED", "FROZEN", "MOVED_BY_ORDER", "MOVED_PLAN"})
 _DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -52,13 +61,27 @@ _DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 # Rendering ---------------------------------------------------------------------------------
 
 
-def _clock(t: float, now_s: float) -> str:
-    """HH:MM, with the weekday in front when t falls on another UTC day than now."""
+def _clock(t: float) -> str:
+    """Weekday and HH:MM (UTC), for example "Fri 14:02"."""
     dt = datetime.fromtimestamp(t, UTC)
-    hhmm = f"{dt.hour:02d}:{dt.minute:02d}"
-    if dt.date() != datetime.fromtimestamp(now_s, UTC).date():
-        return f"{_DAYS[dt.weekday()]} {hhmm}"
-    return hhmm
+    return f"{_DAYS[dt.weekday()]} {dt.hour:02d}:{dt.minute:02d}"
+
+
+def _interval(f: dict, whole: str) -> str:
+    """The planned part of the window as a phrase; whole when the plan covered all of it."""
+    a, b = f.get("from_s"), f.get("to_s")
+    if a is None and b is None:
+        return whole
+    if a is None:
+        return f"in the window up to the end of the plan horizon, {_clock(b)} UTC"
+    if b is None:
+        return f"from {_clock(a)} UTC to the end of the window"
+    return f"from {_clock(a)} UTC to the end of the plan horizon, {_clock(b)} UTC"
+
+
+def _clipped(f: dict) -> str:
+    """ " <interval>" when the plan covered only part of the window, else nothing."""
+    return f" {_interval(f, '')}" if "from_s" in f or "to_s" in f else ""
 
 
 def _deg(x: float) -> str:
@@ -70,61 +93,71 @@ def _plural(n: int, word: str) -> str:
     return f"{n} {word}" if n == 1 else f"{n} {word}s"
 
 
-def render(code: str, facts: dict, now_s: float) -> str:
+def render(code: str, facts: dict) -> str:
     """The sentence for a reason code and its facts."""
     f = facts
     if code == "SCHEDULED":
-        when = _clock(f["start_s"], now_s)
+        when = _clock(f["start_s"])
         return f"Scheduled on {f['sat_id']} at {when} UTC, {_deg(f['off_nadir_deg'])}° off-nadir."
     if code == "FROZEN":
-        when = _clock(f["start_s"], now_s)
+        when = _clock(f["start_s"])
         if f["started"]:
             return f"Locked: collection started on {f['sat_id']} at {when} UTC."
         return f"Locked: collection starts within the hour on {f['sat_id']} at {when} UTC."
     if code == "MOVED_BY_ORDER":
-        head = f"Moved to {f['sat_id']} at {_clock(f['start_s'], now_s)} UTC: "
-        slot = _clock(f["previous_start_s"], now_s)
+        head = f"Moved to {f['sat_id']} at {_clock(f['start_s'])} UTC: "
+        slot = _clock(f["previous_start_s"])
         blk, prio = f["blocker_order_id"], f["blocker_priority"]
         if f["blocker_kind"] == "conflict":
             return (
                 f"{head}{blk} (priority {prio}) now collects on {f['previous_sat_id']} at "
-                f"{_clock(f['blocker_start_s'], now_s)} UTC, too close to the {slot} slot."
+                f"{_clock(f['blocker_start_s'])} UTC, too close to the {slot} slot."
             )
         return (
             f"{head}the {f['previous_sat_id']} orbit holding the {slot} slot is full "
             f"({blk}, priority {prio})."
         )
     if code == "MOVED_PLAN":
-        when = _clock(f["start_s"], now_s)
+        when = _clock(f["start_s"])
         return f"Moved to {f['sat_id']} at {when} UTC to fit more orders overall."
     if code == "REJECTED_NO_ACCESS":
         limit = f"{f['max_off_nadir_deg']:g}"
-        return f"Rejected: no satellite passes within {limit}° off-nadir during the window."
+        where = _interval(f, "during the window")
+        return f"Rejected: no satellite passes within {limit}° off-nadir {where}."
     if code == "REJECTED_DARK":
-        return "Rejected: the target is in darkness at every collection slot in the window."
+        where = _interval(f, "in the window")
+        return f"Rejected: the target is in darkness at every collection slot {where}."
     if code == "REJECTED_TAKEN":
-        where = f"{f['best_sat_id']} at {_clock(f['best_start_s'], now_s)} UTC"
+        where = f"{f['best_sat_id']} at {_clock(f['best_start_s'])} UTC"
         blk, prio = f["best_blocker_order_id"], f["best_blocker_priority"]
         if f["best_blocker_kind"] == "conflict":
-            when = _clock(f["best_blocker_start_s"], now_s)
+            when = _clock(f["best_blocker_start_s"])
             tail = f"is too close to {blk} (priority {prio}) at {when} UTC"
         else:
             tail = f"is on a full orbit ({blk}, priority {prio})"
         if f["slots"] == 1:
-            return f"Rejected: the only slot, {where}, {tail}."
-        return f"Rejected: all {f['slots']} slots are taken. The best one, {where}, {tail}."
+            return f"Rejected: the only slot{_clipped(f)}, {where}, {tail}."
+        return (
+            f"Rejected: all {f['slots']} slots{_clipped(f)} are taken. "
+            f"The best one, {where}, {tail}."
+        )
     if code == "BUMPED":
-        sat, slot = f["previous_sat_id"], _clock(f["previous_start_s"], now_s)
+        sat, slot = f["previous_sat_id"], _clock(f["previous_start_s"])
         blk, prio = f["blocker_order_id"], f["blocker_priority"]
         if f["blocker_kind"] == "conflict":
-            when = _clock(f["blocker_start_s"], now_s)
+            when = _clock(f["blocker_start_s"])
             return (
                 f"Bumped: {blk} (priority {prio}) now collects on {sat} at {when} UTC, "
-                f"too close to the {slot} slot, and no other pass fits."
+                f"too close to the {slot} slot, and no other pass fits{_clipped(f)}."
             )
         return (
             f"Bumped: the {sat} orbit holding the {slot} slot is full ({blk}, priority {prio}) "
-            "and no other pass fits."
+            f"and no other pass fits{_clipped(f)}."
+        )
+    if code == "PAST_HORIZON":
+        return (
+            "Not decided yet: the window runs past the plan horizon, which ends "
+            f"{_clock(f['horizon_end_s'])} UTC."
         )
     raise ValueError(f"unknown reason code {code}")
 
@@ -152,6 +185,17 @@ def _blocker_facts(blk: str, kind: str, start_s: float, orders: dict[str, OrderS
         "blocker_kind": kind,
         "blocker_start_s": start_s,
     }
+
+
+def _interval_facts(order: OrderSpec, inp: SolveInput) -> dict:
+    """from_s when the window starts before the plan's now, to_s when it ends after the
+    horizon: the edges of the planned interval that differ from the window's own."""
+    out: dict = {}
+    if order.window_start_s < inp.now_s:
+        out["from_s"] = inp.now_s
+    if order.window_end_s > inp.horizon_end_s:
+        out["to_s"] = inp.horizon_end_s
+    return out
 
 
 def _rank(orders: dict[str, OrderSpec]):
@@ -252,8 +296,10 @@ class _Plan:
 
 
 def _rejection(plan: _Plan, order_id: str, diag: AccessDiagnostics, prev_id: str | None) -> Reason:
-    extra = {"previous_opportunity_id": prev_id} if prev_id is not None else {}
-    now = plan.inp.now_s
+    extra = {
+        **_interval_facts(plan.orders[order_id], plan.inp),
+        **({"previous_opportunity_id": prev_id} if prev_id is not None else {}),
+    }
     opps = plan.inp.opportunities.get(order_id, [])
     if bool(opps) != (diag.daylight_passes > 0):
         raise ValueError(
@@ -263,17 +309,21 @@ def _rejection(plan: _Plan, order_id: str, diag: AccessDiagnostics, prev_id: str
     if diag.geometric_passes == 0:
         limit = plan.orders[order_id].max_off_nadir_deg
         facts = {"max_off_nadir_deg": limit, "geometric_passes": 0, **extra}
-        return Reason("REJECTED_NO_ACCESS", facts, render("REJECTED_NO_ACCESS", facts, now))
+        return Reason("REJECTED_NO_ACCESS", facts, render("REJECTED_NO_ACCESS", facts))
     if diag.daylight_passes == 0:
         facts = {"geometric_passes": diag.geometric_passes, "daylight_passes": 0, **extra}
-        return Reason("REJECTED_DARK", facts, render("REJECTED_DARK", facts, now))
+        return Reason("REJECTED_DARK", facts, render("REJECTED_DARK", facts))
     blocked = plan.all_blocked(order_id)
     facts = {**_taken_facts(opps, blocked, plan.orders, plan.sat(_best(opps).sat_id)), **extra}
-    return Reason("REJECTED_TAKEN", facts, render("REJECTED_TAKEN", facts, now))
+    return Reason("REJECTED_TAKEN", facts, render("REJECTED_TAKEN", facts))
 
 
 def _decide_one(
-    plan: _Plan, state: OrderState, result: SolveResult, diags: dict[str, AccessDiagnostics]
+    plan: _Plan,
+    state: OrderState,
+    result: SolveResult,
+    diags: dict[str, AccessDiagnostics],
+    defer: bool,
 ) -> Decision:
     oid = state.order_id
     if state.status == "REJECTED":
@@ -283,16 +333,24 @@ def _decide_one(
 
     a = result.assignments.get(oid)
     new_id = a.opportunity_id if a is not None else None
-    status: Status = next_status(state.status, state.opportunity_id, new_id)
+    order = plan.orders[oid]
+    waits = defer and order.window_end_s > plan.inp.horizon_end_s
+    status: Status = next_status(state.status, state.opportunity_id, new_id, defer=waits)
     changed = status != state.status or new_id != state.opportunity_id
     now = plan.inp.now_s
+
+    if status == "SUBMITTED":
+        # Still waiting: the reason names this plan's horizon end, so it is set on every run.
+        facts = {"horizon_end_s": plan.inp.horizon_end_s}
+        reason = Reason("PAST_HORIZON", facts, render("PAST_HORIZON", facts))
+        return Decision(oid, status, None, reason, False)
 
     if not changed:
         if oid in plan.inp.frozen:
             p = plan.assigned[oid]
             facts = {**_slot_facts(p, plan.sat(p.sat_id)), "started": p.start_s < now}
             return Decision(
-                oid, status, new_id, Reason("FROZEN", facts, render("FROZEN", facts, now)), False
+                oid, status, new_id, Reason("FROZEN", facts, render("FROZEN", facts)), False
             )
         if state.reason is None:
             raise ValueError(f"{oid}: stays put but has no reason to keep")
@@ -302,7 +360,7 @@ def _decide_one(
         p = plan.assigned[oid]
         facts = {**_slot_facts(p, plan.sat(p.sat_id)), "off_nadir_deg": p.off_nadir_deg}
         return Decision(
-            oid, status, new_id, Reason("SCHEDULED", facts, render("SCHEDULED", facts, now)), True
+            oid, status, new_id, Reason("SCHEDULED", facts, render("SCHEDULED", facts)), True
         )
 
     prev = _own(plan.known, state.opportunity_id, oid)
@@ -322,7 +380,7 @@ def _decide_one(
                 **_blocker_facts(*blk, plan.orders),
             }
             code = "MOVED_BY_ORDER"
-        return Decision(oid, status, new_id, Reason(code, facts, render(code, facts, now)), True)
+        return Decision(oid, status, new_id, Reason(code, facts, render(code, facts)), True)
 
     # REJECTED. A previously placed order whose old slot is held is BUMPED; otherwise the reason
     # comes from what is true now (no access, dark, or every slot taken).
@@ -333,9 +391,10 @@ def _decide_one(
             facts = {
                 **_prev_facts(prev, plan.sat(prev.sat_id)),
                 **_blocker_facts(*blk, plan.orders),
+                **_interval_facts(order, plan.inp),
             }
             return Decision(
-                oid, status, None, Reason("BUMPED", facts, render("BUMPED", facts, now)), True
+                oid, status, None, Reason("BUMPED", facts, render("BUMPED", facts)), True
             )
     prev_id = state.opportunity_id if state.status in ("SCHEDULED", "MOVED") else None
     return Decision(oid, status, None, _rejection(plan, oid, diags[oid], prev_id), True)
@@ -347,10 +406,16 @@ def decide(
     result: SolveResult,
     diags: dict[str, AccessDiagnostics],
     fleet: Fleet,
+    defer_past_horizon: bool | None = None,
 ) -> dict[str, Decision]:
     """Status and reason for every order in states (and any order of inp not in states, which
     counts as SUBMITTED). REJECTED orders pass through unchanged. Only CP-SAT runs set
-    statuses (spec 7.7), so a greedy result is refused."""
+    statuses (spec 7.7), so a greedy result is refused.
+
+    defer_past_horizon (default params.DEFER_ORDERS_PAST_HORIZON, read at call time) keeps an
+    unassigned SUBMITTED order whose window runs past inp.horizon_end_s SUBMITTED with
+    PAST_HORIZON; off, it is rejected with a reason scoped to the planned interval."""
+    defer = params.DEFER_ORDERS_PAST_HORIZON if defer_past_horizon is None else defer_past_horizon
     if result.solver != "CPSAT":
         raise ValueError(f"only CP-SAT results set statuses, got {result.solver}")
     plan = _Plan(inp, result, fleet)
@@ -358,7 +423,7 @@ def decide(
     out: dict[str, Decision] = {}
     for oid in ids:
         state = states.get(oid) or OrderState(oid, "SUBMITTED", None, None)
-        out[oid] = _decide_one(plan, state, result, diags)
+        out[oid] = _decide_one(plan, state, result, diags, defer)
     return out
 
 
@@ -478,8 +543,17 @@ def check_reason(
                 **_prev_facts(prev, prev.sat_id),
                 **_blocker_facts(*named_blk, orders),
             }
+    elif code == "PAST_HORIZON":
+        if prev_id is not None:
+            errs.append(f"{oid}: PAST_HORIZON but it held slot {prev_id}")
+        if oid not in orders:
+            return [*errs, f"{oid}: PAST_HORIZON without the order"]
+        if not orders[oid].window_end_s > inp.horizon_end_s:
+            errs.append(f"{oid}: PAST_HORIZON but the window ends inside the horizon")
+        expected = {"horizon_end_s": inp.horizon_end_s}
     else:
-        extra = {"previous_opportunity_id": prev_id} if prev_id is not None else {}
+        span = _interval_facts(orders[oid], inp) if oid in orders else {}
+        extra = {**span, **({"previous_opportunity_id": prev_id} if prev_id is not None else {})}
         own = inp.opportunities.get(oid, [])
         diag = diags.get(oid)
         if code == "BUMPED":
@@ -493,7 +567,11 @@ def check_reason(
             if free:
                 errs.append(f"{oid}: BUMPED says no other pass fits but {free} are free")
             named_blk = named(blk)
-            expected = {**_prev_facts(prev, prev.sat_id), **_blocker_facts(*named_blk, orders)}
+            expected = {
+                **_prev_facts(prev, prev.sat_id),
+                **_blocker_facts(*named_blk, orders),
+                **span,
+            }
         elif diag is None or oid not in orders:
             return [*errs, f"{oid}: {code} without the order or its diagnostics"]
         elif code == "REJECTED_NO_ACCESS":
@@ -529,8 +607,8 @@ def check_reason(
     if expected is not None:
         if r.facts != expected:
             errs.append(f"{oid}: facts {r.facts} do not match {expected}")
-        elif r.text != render(code, expected, now):
-            errs.append(f"{oid}: text {r.text!r} does not match {render(code, expected, now)!r}")
+        elif r.text != render(code, expected):
+            errs.append(f"{oid}: text {r.text!r} does not match {render(code, expected)!r}")
     return errs
 
 

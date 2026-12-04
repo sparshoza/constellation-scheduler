@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Literal
 
@@ -142,6 +143,8 @@ class SolveInput:
 
     previous maps order id to the previous opportunity id for orders currently scheduled or
     moved. frozen holds the order ids whose previous start is inside the frozen window.
+    horizon_end_s is the end of the planned interval (opportunities were windowed to it);
+    reasons name it when an order's window runs past it.
     """
 
     orders: list[OrderSpec]
@@ -149,6 +152,7 @@ class SolveInput:
     previous: dict[str, str]
     frozen: set[str]
     now_s: float
+    horizon_end_s: float = math.inf
 
 
 @dataclass(frozen=True)

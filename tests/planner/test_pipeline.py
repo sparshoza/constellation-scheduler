@@ -301,13 +301,15 @@ def test_every_order_has_a_true_reason_through_plan(hour, minute, gap_min, data)
     second = pipeline.plan(orders2, states2, opps2, diags2, fleet, now2)
     inp2, diags2w = pipeline.solve_input(orders2, states2, opps2, diags2, now2)
     assert set(second.decisions) == set(states2)
+    by_id2 = {o.id: o for o in orders2}
     for oid, d in second.decisions.items():
         event(f"{d.reason.code} changed={d.changed}")
         prev = states2[oid]
         if prev.status != "REJECTED":
             asg = second.cpsat.assignments.get(oid)
             new_opp = asg.opportunity_id if asg is not None else None
-            assert d.status == next_status(prev.status, prev.opportunity_id, new_opp)
+            waits = by_id2[oid].window_end_s > inp2.horizon_end_s
+            assert d.status == next_status(prev.status, prev.opportunity_id, new_opp, waits)
         carried = d.reason == first.decisions.get(oid, d).reason and oid in first.decisions
         if carried:
             assert check_reason(d, inp1, first.cpsat, diags1) == [], (oid, d)

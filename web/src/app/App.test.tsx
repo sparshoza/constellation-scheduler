@@ -1,7 +1,7 @@
 import { act, screen, waitFor } from "@testing-library/react";
 import { rememberSandbox } from "@/api/sandbox";
 import { afterEach, expect, it, vi } from "vitest";
-import { bumpedOrder, fleet, scheduledOrder, submittedOrder } from "@/test/fixtures";
+import { bumpedOrder, fleet, scheduledOrder, submittedOrder, waitingOrder } from "@/test/fixtures";
 import { renderWithClient } from "@/test/render";
 import { operations, stubGraphql } from "@/test/stubFetch";
 import { App } from "./App";
@@ -71,6 +71,7 @@ it("keys the map by symbol and the timeline by bar, once each, with Bumped named
   renderWithClient(<App />);
   const symbols = screen.getByRole("list", { name: "Map symbol key" });
   expect(symbols).toHaveTextContent("Rejected or bumped");
+  expect(symbols).toHaveTextContent("Submitted or waiting");
   const bars = screen.getByRole("list", { name: "Timeline bar key" });
   expect(bars).toHaveTextContent("Moved");
   expect(screen.getByText("Rejected and bumped orders hold no slot.")).toBeInTheDocument();
@@ -85,31 +86,36 @@ it("shows the full workspace from 480 px, so 200% zoom on a 1440 px window keeps
   expect(screen.getByRole("heading", { level: 2, name: "Timeline" })).toBeInTheDocument();
 });
 
-it("below 480 px shows a read-only summary: the comparison, counts by status and every reason", async () => {
+it("below 480 px shows a summary: the comparison, counts by status and every reason", async () => {
   stubWidth(375);
   const mock = stubGraphql({
     Shell: { ...shell, compare },
-    Orders: { orders: [scheduledOrder, bumpedOrder, submittedOrder] },
+    Orders: { orders: [scheduledOrder, bumpedOrder, submittedOrder, waitingOrder] },
     Fleet: { fleet },
   });
   const { container } = renderWithClient(<App />);
 
   expect(screen.getByRole("heading", { level: 1, name: "Constellation Scheduler" })).toBeInTheDocument();
-  expect(screen.getByText(/read-only summary/)).toHaveTextContent("at least 480 pixels wide");
+  const intro = screen.getByText(/This is a summary of the plan/);
+  expect(intro).toHaveTextContent("at least 480 pixels wide");
+  expect(intro).toHaveTextContent("change the plan");
+  expect(container.innerHTML).not.toMatch(/read-only/i);
   expect(await screen.findByText("CP-SAT against greedy: +83 value, +14 orders.")).toBeInTheDocument();
 
   const counts = await screen.findByRole("list", { name: "Orders by status" });
   expect(counts).toHaveTextContent("Scheduled1");
   expect(counts).toHaveTextContent("Bumped1");
   expect(counts).toHaveTextContent("Submitted1");
+  expect(counts).toHaveTextContent("Waiting1");
 
   const list = screen.getByRole("list", { name: "Orders with reasons" });
-  expect(list.querySelectorAll("li")).toHaveLength(3);
+  expect(list.querySelectorAll("li")).toHaveLength(4);
+  expect(list).toHaveTextContent(waitingOrder.reason?.text ?? "");
   expect(list).toHaveTextContent(scheduledOrder.reason?.text ?? "");
   expect(list).toHaveTextContent(bumpedOrder.reason?.text ?? "");
   expect(list).toHaveTextContent("ord-2");
 
-  // Read-only: no actions, no map, no timeline, no form, and no orbit names. A plan exists, so no run.
+  // No actions, no map, no timeline, no form, and no orbit names. A plan exists, so no run.
   expect(screen.queryAllByRole("button")).toHaveLength(0);
   expect(screen.queryByRole("img", { name: "Map of order targets" })).not.toBeInTheDocument();
   expect(screen.queryByRole("group", { name: /Collections/ })).not.toBeInTheDocument();

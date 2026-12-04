@@ -24,7 +24,7 @@ function OrbitEpoch() {
   );
 }
 
-/** The title, the data credit and, unless the page is the read-only summary, the actions. */
+/** The title, the data credit and, unless the page is the phone summary, the actions. */
 export function Header({ readOnly = false }: { readOnly?: boolean }) {
   return (
     <header className="border-b border-border bg-surface py-4">

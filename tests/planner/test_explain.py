@@ -52,7 +52,7 @@ def test_scheduled():
         "start_s": a.start_s,
         "off_nadir_deg": 12.4,
     }
-    assert d.reason.text == "Scheduled on SAT-07 at 14:02 UTC, 12° off-nadir."
+    assert d.reason.text == "Scheduled on SAT-07 at Thu 14:02 UTC, 12° off-nadir."
 
 
 def test_scheduled_on_another_day_names_the_weekday():
@@ -65,7 +65,7 @@ def test_scheduled_on_another_day_names_the_weekday():
 def test_frozen():
     a = opp("A", at(14, 2))
     inp = make_inp([order("A")], [a], previous={"A": a.id}, frozen={"A"}, now=at(13, 30))
-    old = Reason("SCHEDULED", {}, "Scheduled on SAT-07 at 14:02 UTC, 12° off-nadir.")
+    old = Reason("SCHEDULED", {}, "Scheduled on SAT-07 at Thu 14:02 UTC, 12° off-nadir.")
     out, _ = run(inp, {"A": OrderState("A", "MOVED", a.id, old)}, [a])
     d = out["A"]
     assert (d.status, d.opportunity_id, d.changed) == ("MOVED", "A-0", False)
@@ -76,7 +76,7 @@ def test_frozen():
         "start_s": a.start_s,
         "started": False,
     }
-    assert d.reason.text == "Locked: collection starts within the hour on SAT-07 at 14:02 UTC."
+    assert d.reason.text == "Locked: collection starts within the hour on SAT-07 at Thu 14:02 UTC."
 
 
 def test_frozen_collection_already_started():
@@ -88,7 +88,7 @@ def test_frozen_collection_already_started():
     d = out["A"]
     assert d.status == "SCHEDULED" and d.reason.code == "FROZEN"
     assert d.reason.facts["started"] is True
-    assert d.reason.text == "Locked: collection started on SAT-07 at 13:10 UTC."
+    assert d.reason.text == "Locked: collection started on SAT-07 at Thu 13:10 UTC."
 
 
 def test_moved_by_order():
@@ -119,14 +119,14 @@ def test_moved_by_order():
         "blocker_start_s": new.start_s,
     }
     assert d.reason.text == (
-        "Moved to SAT-02 at 16:40 UTC: ORD-201 (priority 5) now collects on SAT-07 at "
-        "14:01 UTC, too close to the 14:02 slot."
+        "Moved to SAT-02 at Thu 16:40 UTC: ORD-201 (priority 5) now collects on SAT-07 at "
+        "Thu 14:01 UTC, too close to the Thu 14:02 slot."
     )
     assert out["ORD-201"].reason.code == "SCHEDULED"
     # Claiming the old slot was free while ORD-201 holds it is caught.
     plan_facts = {k: d.reason.facts[k] for k in ("opportunity_id", "sat_id", "start_s")}
     plan_facts["previous_opportunity_id"] = "ORD-090-0"
-    text = "Moved to SAT-02 at 16:40 UTC to fit more orders overall."
+    text = "Moved to SAT-02 at Thu 16:40 UTC to fit more orders overall."
     lie = replace(d, reason=Reason("MOVED_PLAN", plan_facts, text))
     assert check_reason(lie, inp, result_of(inp, [old1, new]), diags_for(inp))
 
@@ -154,7 +154,7 @@ def test_moved_by_order_rev_full_names_highest_value_lowest_id():
     assert d.reason.facts["blocker_order_id"] == "ORD-31"
     assert d.reason.facts["blocker_kind"] == "rev_full"
     assert d.reason.text == (
-        "Moved to SAT-02 at 16:40 UTC: the SAT-07 orbit holding the 14:02 slot is full "
+        "Moved to SAT-02 at Thu 16:40 UTC: the SAT-07 orbit holding the Thu 14:02 slot is full "
         "(ORD-31, priority 5)."
     )
 
@@ -174,7 +174,7 @@ def test_moved_plan_when_old_slot_is_free():
         "start_s": old1.start_s,
         "previous_opportunity_id": "A-0",
     }
-    assert d.reason.text == "Moved to SAT-02 at 16:40 UTC to fit more orders overall."
+    assert d.reason.text == "Moved to SAT-02 at Thu 16:40 UTC to fit more orders overall."
 
 
 def test_moved_plan_when_old_opportunity_is_gone():
@@ -222,6 +222,119 @@ def test_rejected_dark():
     assert d.reason.text == (
         "Rejected: the target is in darkness at every collection slot in the window."
     )
+
+
+# The planned interval: reasons claim only what the plan covered ------------------------------
+
+
+def _scoped(inp: SolveInput, horizon_end_s: float) -> SolveInput:
+    return replace(inp, horizon_end_s=horizon_end_s)
+
+
+def test_no_access_names_the_plan_start_when_the_window_began_before_now():
+    early = replace(order("A"), window_start_s=at(9, 0))  # began at 09:00, plan runs at 13:00
+    inp = make_inp([early], [])
+    diags = {"A": AccessDiagnostics(())}
+    out, _ = run(inp, submitted("A"), [], diags)
+    d = out["A"]
+    assert d.reason.facts == {"max_off_nadir_deg": 30.0, "geometric_passes": 0, "from_s": at(13, 0)}
+    assert d.reason.text == (
+        "Rejected: no satellite passes within 30° off-nadir from Thu 13:00 UTC to the end of "
+        "the window."
+    )
+
+
+@pytest.mark.parametrize("defer", [True, False])
+def test_window_past_the_horizon_waits_or_is_rejected_for_the_planned_part(defer):
+    end = at(18, 0)  # horizon ends Thu 18:00, the window runs to Sun 00:00
+    inp = _scoped(make_inp([order("A")], []), end)
+    diags = {"A": dark(2)}
+    res = result_of(inp, [])
+    d = decide(inp, submitted("A"), res, diags, FLEET, defer_past_horizon=defer)["A"]
+    assert check_reason(d, inp, res, diags) == []
+    if defer:
+        assert (d.status, d.opportunity_id, d.changed) == ("SUBMITTED", None, False)
+        assert d.reason.code == "PAST_HORIZON"
+        assert d.reason.facts == {"horizon_end_s": end}
+        assert d.reason.text == (
+            "Not decided yet: the window runs past the plan horizon, which ends Thu 18:00 UTC."
+        )
+    else:
+        assert (d.status, d.reason.code) == ("REJECTED", "REJECTED_DARK")
+        assert d.reason.facts == {"geometric_passes": 2, "daylight_passes": 0, "to_s": end}
+        assert d.reason.text == (
+            "Rejected: the target is in darkness at every collection slot in the window up to "
+            "the end of the plan horizon, Thu 18:00 UTC."
+        )
+
+
+def test_waiting_reason_is_set_again_with_the_new_horizon_end():
+    old = Reason("PAST_HORIZON", {"horizon_end_s": at(18, 0)}, "old")
+    inp = _scoped(make_inp([order("A")], []), at(20, 0))
+    res = result_of(inp, [])
+    states = {"A": OrderState("A", "SUBMITTED", None, old)}
+    d = decide(inp, states, res, {"A": AccessDiagnostics(())}, FLEET, defer_past_horizon=True)
+    assert d["A"].reason.facts == {"horizon_end_s": at(20, 0)}
+    assert d["A"].changed is False
+
+
+def test_waiting_needs_a_window_past_the_horizon():
+    inp = _scoped(make_inp([order("A")], []), at(18, 0))
+    res = result_of(inp, [])
+    text = "Not decided yet: the window runs past the plan horizon, which ends Thu 18:00 UTC."
+    d = Decision(
+        "A", "SUBMITTED", None, Reason("PAST_HORIZON", {"horizon_end_s": at(18, 0)}, text), False
+    )
+    assert check_reason(d, inp, res, {"A": AccessDiagnostics(())}) == []
+    inside = _scoped(make_inp([replace(order("A"), window_end_s=at(17, 0))], []), at(18, 0))
+    errs = check_reason(d, inside, result_of(inside, []), {"A": AccessDiagnostics(())})
+    assert any("inside the horizon" in e for e in errs)
+
+
+def test_taken_and_bumped_name_both_clipped_edges():
+    a0 = opp("A", at(14, 2))
+    new = opp("ORD-201", at(14, 1, 50))
+    a_order = replace(order("A", 1), window_start_s=at(12, 0))
+    inp = _scoped(make_inp([a_order, order("ORD-201", 5)], [a0, new], {"A": a0.id}), at(20, 0))
+    states = {
+        "A": OrderState("A", "SCHEDULED", a0.id, Reason("SCHEDULED", {}, "x")),
+        **submitted("ORD-201"),
+    }
+    res = result_of(inp, [new])
+    diags = diags_for(inp)
+    out = decide(inp, states, res, diags, FLEET, defer_past_horizon=True)
+    d = out["A"]
+    assert check_reason(d, inp, res, diags) == []
+    # A placed order that loses its slot is rejected (bumped) even while defer is on.
+    assert (d.status, d.reason.code) == ("REJECTED", "BUMPED")
+    assert d.reason.facts["from_s"] == at(13, 0) and d.reason.facts["to_s"] == at(20, 0)
+    assert d.reason.text.endswith(
+        "and no other pass fits from Thu 13:00 UTC to the end of the plan horizon, Thu 20:00 UTC."
+    )
+
+    x = opp("X", at(14, 2, 5), k=0)
+    inp2 = _scoped(
+        make_inp([a_order, replace(order("X"), window_start_s=at(12, 0))], [a0, x]), at(20, 0)
+    )
+    res2 = result_of(inp2, [a0])
+    diags2 = diags_for(inp2)
+    d2 = decide(inp2, submitted("A", "X"), res2, diags2, FLEET, defer_past_horizon=False)["X"]
+    assert check_reason(d2, inp2, res2, diags2) == []
+    assert d2.reason.text.startswith(
+        "Rejected: the only slot from Thu 13:00 UTC to the end of the plan horizon, "
+        "Thu 20:00 UTC, SAT-07 at Thu 14:02 UTC, is too close to A"
+    )
+
+
+def test_check_reason_refuses_an_unscoped_sentence():
+    end = at(18, 0)
+    inp = _scoped(make_inp([order("A")], []), end)
+    diags = {"A": AccessDiagnostics(())}
+    res = result_of(inp, [])
+    facts = {"max_off_nadir_deg": 30.0, "geometric_passes": 0}
+    text = "Rejected: no satellite passes within 30° off-nadir during the window."
+    d = Decision("A", "REJECTED", None, Reason("REJECTED_NO_ACCESS", facts, text), True)
+    assert check_reason(d, inp, res, diags) != []
 
 
 def test_rejected_taken():
@@ -277,8 +390,8 @@ def test_rejected_taken_single_slot_clash():
     inp = make_inp([order("X", 3), order("ORD-118", 4)], [x, b])
     out, _ = run(inp, submitted("X", "ORD-118"), [b])
     assert out["X"].reason.text == (
-        "Rejected: the only slot, SAT-03 at 09:12 UTC, is too close to ORD-118 (priority 4) "
-        "at 09:11 UTC."
+        "Rejected: the only slot, SAT-03 at Thu 09:12 UTC, is too close to ORD-118 (priority 4) "
+        "at Thu 09:11 UTC."
     )
 
 
@@ -291,7 +404,7 @@ def test_rejected_taken_single_slot_on_full_orbit():
     assert d.reason.code == "REJECTED_TAKEN"
     assert d.reason.facts["best_blocker_kind"] == "rev_full"
     assert d.reason.text == (
-        "Rejected: the only slot, SAT-07 at 14:02 UTC, is on a full orbit (ORD-31, priority 5)."
+        "Rejected: the only slot, SAT-07 at Thu 14:02 UTC, is on a full orbit (ORD-31, priority 5)."
     )
 
 
@@ -317,8 +430,8 @@ def test_bumped():
         "blocker_start_s": new.start_s,
     }
     assert d.reason.text == (
-        "Bumped: ORD-201 (priority 5) now collects on SAT-07 at 14:01 UTC, too close to the "
-        "14:02 slot, and no other pass fits."
+        "Bumped: ORD-201 (priority 5) now collects on SAT-07 at Thu 14:01 UTC, too close to the "
+        "Thu 14:02 slot, and no other pass fits."
     )
 
 

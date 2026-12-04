@@ -54,3 +54,17 @@ export const submittedOrder: OrderFieldsFragment = {
   reason: null,
   assignment: null,
 };
+
+export const waitingOrder: OrderFieldsFragment = {
+  ...scheduledOrder,
+  id: "ord-4",
+  name: "Ridge line",
+  windowEnd: "2026-12-08T00:00:00+00:00",
+  status: "SUBMITTED",
+  reason: {
+    code: "PAST_HORIZON",
+    text: "Not decided yet: the window runs past the plan horizon, which ends Mon 7 Dec 06:00 UTC.",
+    facts: {},
+  },
+  assignment: null,
+};

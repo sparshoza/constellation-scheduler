@@ -95,7 +95,7 @@ for (const width of [1440, 1280, 1024, 768, 480]) {
   });
 }
 
-test("below 480 px the page is a read-only summary that runs a first schedule, fits and passes the same checks", async ({
+test("below 480 px the page is a summary that runs a first schedule, fits and passes the same checks", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 375, height: 812 });
@@ -108,7 +108,7 @@ test("below 480 px the page is a read-only summary that runs a first schedule, f
   await expect(page.locator('[data-status-label]').filter({ hasText: /^Scheduled$/ }).first()).toBeVisible();
   await expect(page.getByRole("list", { name: "Orders with reasons" }).locator("li").first()).toBeVisible();
   await expect(page.getByText(/^Loading/)).toHaveCount(0);
-  await expect(page.getByText(/read-only summary/)).toBeVisible();
+  await expect(page.getByText(/This is a summary of the plan/)).toBeVisible();
   await expect(page.getByRole("button")).toHaveCount(0);
   await expect(page.getByRole("img", { name: "Map of order targets" })).toHaveCount(0);
   const overflow = await sidewaysOverflow(page);

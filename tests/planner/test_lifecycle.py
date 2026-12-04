@@ -25,6 +25,19 @@ def test_next_status_table(prev, prev_opp, new_opp, expected):
     assert next_status(prev, prev_opp, new_opp) == expected
 
 
+@pytest.mark.parametrize(
+    ("prev", "prev_opp", "new_opp", "expected"),
+    [
+        ("SUBMITTED", None, None, "SUBMITTED"),
+        ("SUBMITTED", None, "A-0", "SCHEDULED"),
+        ("SCHEDULED", "A-0", None, "REJECTED"),
+        ("MOVED", "A-1", None, "REJECTED"),
+    ],
+)
+def test_defer_keeps_only_unassigned_submitted_orders_waiting(prev, prev_opp, new_opp, expected):
+    assert next_status(prev, prev_opp, new_opp, defer=True) == expected
+
+
 def test_rejected_is_final():
     with pytest.raises(ValueError):
         next_status("REJECTED", None, "A-0")

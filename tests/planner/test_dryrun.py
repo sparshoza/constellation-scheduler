@@ -136,3 +136,24 @@ def test_dry_run_is_pure(planned):
     assert all(o.id != "CAND" for o in orders)
     again = dryrun.can_we_take(cand, orders, states, opps, diags, fleet, eph, NOW)
     assert (again.verdict, again.moved, again.bumped) == (first.verdict, first.moved, first.bumped)
+
+
+def test_no_answer_is_true_of_the_full_window(planned):
+    # The candidate's window began two hours before now and its only access is in that past
+    # part, so the NO must speak of the part that was planned, not "during the window".
+    from planner import access
+    from tests.planner import oracle
+
+    orders, _states, opps, diags, _out = planned
+    polar = OrderSpec("CAND", "Candidate", Target(89.5, 10.0), NOW - 7200.0, NOW + 6 * 3600.0, 3)
+    answer = ask(polar, planned)
+    assert answer.verdict == "NO"
+    full_opps, full_diag = access.order_access(
+        polar, preset.fleet(), preset.ephemeris(), (preset.ANCHOR_S, preset.SPAN_END_S)
+    )
+    from planner.model import Decision
+
+    d = Decision("CAND", "REJECTED", None, answer.reason, True)
+    ctx = oracle.PlanContext(NOW, pipeline.default_horizon_end(NOW), {})
+    assert oracle.problems(d, polar, full_opps, full_diag, ctx) == []
+    assert "from " in answer.reason.text

@@ -150,7 +150,8 @@ def _aware(value: object) -> bool:
 
 
 def validate(data: OrderInput, now: datetime, horizon_end_at: datetime) -> None:
-    """Raise ValidationError naming the first bad field (spec Review Focus 1)."""
+    """Raise ValidationError naming the first bad field (spec Review Focus 1). The window must
+    end by the clipped plan horizon end."""
     if not isinstance(data.name, str) or not data.name.strip():
         raise ValidationError("name", "Give the order a name.")
     if len(data.name) > MAX_NAME_LENGTH:
@@ -170,6 +171,14 @@ def validate(data: OrderInput, now: datetime, horizon_end_at: datetime) -> None:
     if data.window_start >= horizon_end_at:
         ends = f"{horizon_end_at:%Y-%m-%d %H:%M} UTC"
         raise ValidationError("window_start", f"The window must start before {ends}.")
+    if data.window_end > horizon_end_at:
+        # Every order is decided inside one plan horizon, so its reason can speak of the whole
+        # window; this also bounds how much access one order can bring into a solve.
+        h = horizon_end_at.astimezone(UTC)
+        ends = f"{h:%a} {h.day} {h:%b %H:%M} UTC"
+        raise ValidationError(
+            "window_end", f"The window must end by {ends}, the end of the plan horizon."
+        )
     if isinstance(data.priority, bool) or not isinstance(data.priority, int):
         raise ValidationError("priority", "Priority must be a whole number from 1 to 5.")
     if not 1 <= data.priority <= 5:

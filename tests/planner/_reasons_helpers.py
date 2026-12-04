@@ -54,7 +54,8 @@ def opp(order_id, start, sat="SAT-07", k=0, deg=12.0, rev=0, look=0.0) -> Opport
 
 
 def order(oid, priority=3, max_off=30.0) -> OrderSpec:
-    return OrderSpec(oid, oid, Target(0.0, 0.0), DAY0, DAY0 + 3 * 86400.0, priority, max_off)
+    # The window starts at NOW, so reasons for plans at NOW are not clipped at the start.
+    return OrderSpec(oid, oid, Target(0.0, 0.0), NOW, DAY0 + 3 * 86400.0, priority, max_off)
 
 
 def make_inp(orders, opps, previous=None, frozen=None, now=NOW) -> SolveInput:

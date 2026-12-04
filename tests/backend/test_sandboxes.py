@@ -187,3 +187,35 @@ def test_sandbox_full(preset, monkeypatch):
         services.submit_order(sb, "one-more", _input(name="More"), NOW)
     # A replay of an accepted key still answers.
     assert services.submit_order(sb, "last", _input(), NOW).order_id == "ORD-0201"
+
+
+@pytest.mark.django_db
+def test_window_must_end_by_the_plan_horizon(preset):
+    sb, _ = services.get_or_create_sandbox(None, NOW)
+    horizon_end = NOW + timedelta(hours=72)
+    late = _input(window_end=horizon_end + timedelta(seconds=1))
+    with pytest.raises(services.ValidationError) as info:
+        services.submit_order(sb, "late", late, NOW)
+    assert info.value.field == "window_end"
+    assert info.value.message == (
+        "The window must end by Mon 7 Dec 06:00 UTC, the end of the plan horizon."
+    )
+    with pytest.raises(services.ValidationError):
+        services.dry_run(sb, late, NOW)
+    services.submit_order(sb, "edge", _input(window_end=horizon_end), NOW)
+
+
+@pytest.mark.django_db
+def test_window_end_check_uses_the_clipped_horizon(preset):
+    # 30 h after the anchor the horizon is clipped to the preset span end (anchor + 96 h).
+    later = NOW + timedelta(hours=24)
+    sb, _ = services.get_or_create_sandbox(None, later)
+    span_end = preset.anchor_at + timedelta(hours=96)
+    assert services.horizon_end(sb, later) == span_end
+    data = _input(
+        window_start=later + timedelta(hours=2), window_end=span_end + timedelta(minutes=1)
+    )
+    with pytest.raises(services.ValidationError) as info:
+        services.submit_order(sb, "past-span", data, later)
+    assert info.value.field == "window_end"
+    assert "Tue 8 Dec 00:00 UTC" in info.value.message

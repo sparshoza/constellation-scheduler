@@ -29,3 +29,6 @@ SANDBOX_TTL_H = 6
 MAX_ORDERS_PER_SANDBOX = 300
 MIN_RUN_INTERVAL_S = 2.0
 MAX_LIVE_SANDBOXES = 500
+# An unassigned SUBMITTED order whose window runs past the plan horizon stays SUBMITTED (True)
+# or is rejected with a reason scoped to the planned part of its window (False).
+DEFER_ORDERS_PAST_HORIZON = True

@@ -86,7 +86,12 @@ def solve_input(
         keep={oid: previous[oid] for oid in frozen},
     )
     inp = SolveInput(
-        orders=live, opportunities=w_opps, previous=previous, frozen=frozen, now_s=now_s
+        orders=live,
+        opportunities=w_opps,
+        previous=previous,
+        frozen=frozen,
+        now_s=now_s,
+        horizon_end_s=end,
     )
     return inp, w_diags
 
@@ -105,19 +110,26 @@ def plan(
     now_s: float,
     time_limit_s: float = LIVE_TIME_LIMIT_S,
     horizon_end_s: float | None = None,
+    defer_past_horizon: bool | None = None,
 ) -> PlanOutcome:
     """Plan every order at now over [now, horizon end] (default now + HORIZON_H).
 
     Decisions cover every order in orders: an order without a state counts as SUBMITTED, a
     REJECTED one passes through unchanged. States for ids not in orders are ignored. The
-    summary counts the orders in the solve (REJECTED ones excluded).
+    summary counts the orders in the solve (REJECTED ones excluded). defer_past_horizon is
+    passed to explain.decide (None: params.DEFER_ORDERS_PAST_HORIZON).
     """
     inp, w_diags = solve_input(orders, states, opps, diags, now_s, horizon_end_s)
     greedy = solve_greedy(inp)
     cpsat = solve_cpsat(inp, time_limit_s=time_limit_s)
     ids = {o.id for o in orders}
     decisions = explain.decide(
-        inp, {k: v for k, v in states.items() if k in ids}, cpsat, w_diags, fleet
+        inp,
+        {k: v for k, v in states.items() if k in ids},
+        cpsat,
+        w_diags,
+        fleet,
+        defer_past_horizon=defer_past_horizon,
     )
     return PlanOutcome(
         cpsat=cpsat,

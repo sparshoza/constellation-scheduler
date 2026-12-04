@@ -17,7 +17,7 @@ import { claimFirstRun } from "./firstRun";
 
 type Order = OrdersQuery["orders"][number];
 
-const LABELS = [...STATUS_ORDER.map((s) => statusLabel(s, null)), "Bumped"];
+const LABELS = [...STATUS_ORDER.map((s) => statusLabel(s, null)), "Waiting", "Bumped"];
 
 /** How many orders carry each label, in a fixed order, leaving out labels no order has. */
 function countByLabel(orders: Order[]): { label: string; status: Order["status"]; reasonCode: string | null; n: number }[] {
@@ -122,8 +122,8 @@ export function MobileSummary() {
       <Header readOnly />
       <main className="flex flex-col gap-3 p-4">
         <p className="text-muted">
-          This is a read-only summary. On a screen at least {WORKSPACE_MIN_PX} pixels wide you can run the schedule,
-          add a rush order, check a new order and see the map and timeline.
+          This is a summary of the plan. On a screen at least {WORKSPACE_MIN_PX} pixels wide you can change the plan:
+          run the schedule, add a rush order, check a new order and see the map and timeline.
         </p>
         <FirstRun />
         <CompareStrip readOnly />

@@ -15,9 +15,12 @@ export const STATUS_ORDER: OrderStatus[] = ["SUBMITTED", "SCHEDULED", "MOVED", "
 
 /**
  * The label shown for an order. It follows the status, except that a rejected order whose reason is
- * BUMPED (it held a slot and lost it to higher-priority work) reads "Bumped".
+ * BUMPED (it held a slot and lost it to higher-priority work) reads "Bumped", and a submitted order
+ * whose window runs past the plan horizon (reason PAST_HORIZON) reads "Waiting": a run has seen it
+ * and left it undecided.
  */
 export function statusLabel(status: OrderStatus, reasonCode: string | null | undefined): string {
   if (status === "REJECTED" && reasonCode === "BUMPED") return "Bumped";
+  if (status === "SUBMITTED" && reasonCode === "PAST_HORIZON") return "Waiting";
   return STATUS[status].label;
 }

@@ -168,7 +168,9 @@ def test_submit_then_schedule_then_reasons(api):
     orders = api.data("{ orders { " + ORDER_FIELDS + " } }")["orders"]
     assert len(orders) > 100
     assert all(o["reason"] and o["reason"]["text"] for o in orders)
-    assert {o["status"] for o in orders} <= {"SCHEDULED", "MOVED", "REJECTED"}
+    assert {o["status"] for o in orders} <= {"SCHEDULED", "MOVED", "REJECTED", "SUBMITTED"}
+    waiting = [o for o in orders if o["status"] == "SUBMITTED"]
+    assert all(o["reason"]["code"] == "PAST_HORIZON" for o in waiting)
     scheduled = api.data("{ orders(status: SCHEDULED) { id status } }")["orders"]
     assert scheduled and {o["status"] for o in scheduled} == {"SCHEDULED"}
 

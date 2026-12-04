@@ -24,15 +24,22 @@ export function StatusMark({ status, size = 12 }: { status: OrderStatus; size?: 
 }
 
 const KEY = "flex flex-wrap items-center gap-x-4 gap-y-1 text-small text-muted";
+const LEGEND_LABEL: Partial<Record<OrderStatus, string>> = {
+  SUBMITTED: "Submitted or waiting",
+  REJECTED: "Rejected or bumped",
+};
 
-/** The map's key: each status with the glyph its targets use. Bumped orders are rejected ones. */
+/**
+ * The map's key: each status with the glyph its targets use. Bumped orders are rejected ones and
+ * waiting orders are submitted ones, so each shares its status's glyph.
+ */
 export function StatusLegend() {
   return (
     <ul className={KEY} aria-label="Map symbol key">
       {STATUS_ORDER.map((status) => (
         <li key={status} className="flex items-center gap-1.5">
           <StatusMark status={status} />
-          {status === "REJECTED" ? "Rejected or bumped" : STATUS[status].label}
+          {LEGEND_LABEL[status] ?? STATUS[status].label}
         </li>
       ))}
     </ul>
