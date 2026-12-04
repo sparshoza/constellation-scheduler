@@ -28,14 +28,6 @@ web/playwright-report/
 .cache/
 bench/results/
 
-# Local working notes (not part of the product)
-.claude/
-CLAUDE.md
-PRODUCT.md
-DESIGN.md
-.impeccable/
-.superpowers/
-
 # Launch video output (copied to the portfolio site)
 brag-output/
 
