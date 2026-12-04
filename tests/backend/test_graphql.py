@@ -384,6 +384,7 @@ def test_reset_sandbox(api):
     sid = api.data("{ sandbox { id } }")["sandbox"]["id"]
     reset = api.data("mutation { resetSandbox { id createdFresh } }")["resetSandbox"]
     assert reset["id"] == sid
+    assert reset["createdFresh"] is True  # the reset made it afresh
     assert not Order.objects.filter(key="mine").exists()
     assert Order.objects.filter(sandbox_id=sid).exists()
 

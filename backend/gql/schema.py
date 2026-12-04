@@ -213,10 +213,9 @@ class Mutation:
     @strawberry.mutation
     def reset_sandbox(self, info: Info) -> t.Sandbox:
         fresh = services.reset(info.context.sandbox, info.context.now)
+        # A reset always makes the sandbox afresh, under the same id.
         return t.Sandbox(
-            id=strawberry.ID(str(fresh.id)),
-            expires_at=fresh.expires_at,
-            created_fresh=info.context.created,
+            id=strawberry.ID(str(fresh.id)), expires_at=fresh.expires_at, created_fresh=True
         )
 
 

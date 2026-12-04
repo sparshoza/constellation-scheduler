@@ -152,7 +152,12 @@ def test_refresh_command_prints_no_names(capsys, monkeypatch):
 
 
 def test_never_called_from_request_path():
-    modules = ["backend.fleet.services", "backend.gql", "backend.sandboxes.services"]
+    modules = [
+        "backend.fleet.services",
+        "backend.gql",
+        "backend.gql.schema",
+        "backend.sandboxes.services",
+    ]
     present = []
     for name in modules:
         try:
@@ -199,3 +204,45 @@ def test_never_called_from_request_path():
             if hit:
                 offenders.append(str(path.relative_to(REPO)))
     assert offenders == []
+
+
+def test_ephemeris_cache_survives_concurrent_fills(monkeypatch):
+    # Many threads fill and evict the two-entry cache at once; without a lock two of them can
+    # evict the same key and one raises KeyError.
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(services, "fleet_for_snapshot", lambda snap: None)
+
+    def slow_propagate(*args):
+        time.sleep(0.01)
+        return object()
+
+    class SlowDict(dict):
+        # Widens the gap between choosing the oldest key and evicting it.
+        def __iter__(self):
+            keys = list(super().__iter__())
+            time.sleep(0.005)
+            return iter(keys)
+
+    monkeypatch.setattr(services, "propagate", slow_propagate)
+    monkeypatch.setattr(services, "_ephemeris_cache", SlowDict())
+    errors = []
+    barrier = threading.Barrier(16)
+
+    def fill(k):
+        try:
+            barrier.wait()
+            for j in range(20):
+                services.preset_ephemeris(SimpleNamespace(id=1), float((k + j) % 6))
+        except Exception as err:
+            errors.append(err)
+
+    threads = [threading.Thread(target=fill, args=(k,)) for k in range(16)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert len(services._ephemeris_cache) <= services.MAX_CACHED_EPHEMERIDES

@@ -6,6 +6,7 @@ time. refresh_orbits imports it inside the function.
 
 from __future__ import annotations
 
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -31,11 +32,14 @@ MAX_CACHED_EPHEMERIDES = 2
 
 _fleet_cache: dict[int, Fleet] = {}
 _ephemeris_cache: dict[tuple[int, float], Ephemeris] = {}
+# Guards cache fills and evictions when one process serves requests on several threads.
+_cache_lock = threading.Lock()
 
 
 def clear_fleet_cache() -> None:
-    _fleet_cache.clear()
-    _ephemeris_cache.clear()
+    with _cache_lock:
+        _fleet_cache.clear()
+        _ephemeris_cache.clear()
 
 
 def _fleet_yaml() -> list[dict]:
@@ -88,7 +92,8 @@ def fleet_for_snapshot(snapshot: OrbitSnapshot) -> Fleet:
     if fleet is None:
         label = f"CelesTrak GROUP=RESOURCE, epoch {snapshot.epoch_max:%Y-%m-%d %H:%M} UTC"
         fleet = _parse(snapshot.csv_text, label)
-        _fleet_cache[snapshot.id] = fleet
+        with _cache_lock:
+            fleet = _fleet_cache.setdefault(snapshot.id, fleet)
     return fleet
 
 
@@ -101,9 +106,12 @@ def preset_ephemeris(snapshot: OrbitSnapshot, anchor_s: float) -> Ephemeris:
     if eph is None:
         fleet = fleet_for_snapshot(snapshot)
         eph = propagate(fleet, anchor_s, anchor_s + PRESET_SPAN_H * 3600.0, COARSE_STEP_S)
-        while len(_ephemeris_cache) >= MAX_CACHED_EPHEMERIDES:
-            _ephemeris_cache.pop(next(iter(_ephemeris_cache)))
-        _ephemeris_cache[key] = eph
+        with _cache_lock:
+            if key in _ephemeris_cache:  # another thread filled it meanwhile
+                return _ephemeris_cache[key]
+            while len(_ephemeris_cache) >= MAX_CACHED_EPHEMERIDES:
+                _ephemeris_cache.pop(next(iter(_ephemeris_cache)))
+            _ephemeris_cache[key] = eph
     return eph
 
 

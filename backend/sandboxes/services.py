@@ -11,6 +11,7 @@ This module is on the request path: it must never import backend.fleet.celestrak
 from __future__ import annotations
 
 import math
+import threading
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -218,10 +219,12 @@ class _PresetData:
 
 
 _preset_cache: dict[int, _PresetData] = {}
+_preset_lock = threading.Lock()  # guards fills and evictions across request threads
 
 
 def clear_preset_cache() -> None:
-    _preset_cache.clear()
+    with _preset_lock:
+        _preset_cache.clear()
 
 
 def _preset_data(preset_id: int) -> _PresetData:
@@ -233,9 +236,12 @@ def _preset_data(preset_id: int) -> _PresetData:
             opps=serde.opportunities_from_json(row.opportunities_json),
             diags=serde.diagnostics_from_json(row.diagnostics_json),
         )
-        while len(_preset_cache) >= _PRESET_CACHE_SIZE:
-            _preset_cache.pop(next(iter(_preset_cache)))
-        _preset_cache[preset_id] = data
+        with _preset_lock:
+            if preset_id in _preset_cache:  # another thread filled it meanwhile
+                return _preset_cache[preset_id]
+            while len(_preset_cache) >= _PRESET_CACHE_SIZE:
+                _preset_cache.pop(next(iter(_preset_cache)))
+            _preset_cache[preset_id] = data
     return data
 
 
@@ -408,7 +414,12 @@ def _current_slots(world: _World) -> list[Slot]:
     for oid, state in world.states.items():
         if state.status not in _PLACED or state.opportunity_id is None:
             continue
-        p = next(o for o in world.opps[oid] if o.id == state.opportunity_id)
+        p = next((o for o in world.opps[oid] if o.id == state.opportunity_id), None)
+        if p is None:
+            raise ValueError(
+                f"{oid} is {state.status} on {state.opportunity_id}, which is not one of its "
+                "stored opportunities"
+            )
         out.append(Slot(oid, p.id, p.sat_id, p.start_s, p.end_s, p.off_nadir_deg))
     return out
 

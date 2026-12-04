@@ -219,3 +219,13 @@ def test_window_end_check_uses_the_clipped_horizon(preset):
         services.submit_order(sb, "past-span", data, later)
     assert info.value.field == "window_end"
     assert "Tue 8 Dec 00:00 UTC" in info.value.message
+
+
+@pytest.mark.django_db
+def test_placed_order_with_an_unknown_slot_raises_a_clear_error(preset):
+    sb, _ = services.get_or_create_sandbox(None, NOW)
+    row = Order.objects.filter(sandbox=sb).first()
+    row.status, row.opportunity_id = "SCHEDULED", "ORD-0001:SAT-99:0"
+    row.save()
+    with pytest.raises(ValueError, match=f"{row.order_id}.*ORD-0001:SAT-99:0"):
+        services.capacity(sb, NOW)
