@@ -1,6 +1,6 @@
 # Constellation Scheduler
 
-Constellation Scheduler takes imaging orders for a fleet of 40 Earth-observation satellites, works out when each satellite can see each target, and builds a schedule with the OR-Tools CP-SAT solver. A greedy baseline runs on the same orders every time, so you can see what the solver bought. Every order gets a one-sentence reason (scheduled, moved, rejected or bumped), and a test checks that each reason is literally true of the plan. The orders are synthetic; the orbits are real public data from CelesTrak. In short: synthetic orders on real public orbits.
+Constellation Scheduler takes imaging orders for a fleet of 40 Earth-observation satellites, works out when each satellite can see each target, and builds a schedule with the OR-Tools CP-SAT solver. A greedy baseline runs on the same orders every time, so you can see what the solver bought. Every order gets a one-sentence reason (scheduled, moved, rejected, bumped, or not decided yet), and a test checks that each reason is literally true of the plan and of the order's whole window. The orders are synthetic; the orbits are real public data from CelesTrak. In short: synthetic orders on real public orbits.
 
 Live demo: link coming with the first deploy.
 
@@ -61,16 +61,17 @@ Only CP-SAT runs change order statuses. Greedy is stored alongside for compariso
 
 | Reason | When it applies | Example |
 | --- | --- | --- |
-| Scheduled | the order holds its first promised slot | Scheduled on SAT-07 at 14:02 UTC, 12° off-nadir. |
-| Locked | the collection starts within the hour, so it is frozen | Locked: collection starts within the hour on SAT-07 at 14:02 UTC. |
-| Moved, by an order | the old slot is now used by, or too close to, a named order | Moved to SAT-02 at 16:40 UTC: ORD-201 (priority 5) now collects on SAT-07 at 14:01 UTC, too close to the 14:02 slot. |
-| Moved, for the plan | no order holds the old slot; the move lets more orders fit | Moved to SAT-02 at 16:40 UTC to fit more orders overall. |
+| Scheduled | the order holds its first promised slot | Scheduled on SAT-07 at Thu 14:02 UTC, 12° off-nadir. |
+| Locked | the collection starts within the hour, so it is frozen | Locked: collection starts within the hour on SAT-07 at Thu 14:02 UTC. |
+| Moved, by an order | the old slot is now used by, or too close to, a named order | Moved to SAT-02 at Thu 16:40 UTC: ORD-201 (priority 5) now collects on SAT-07 at Thu 14:01 UTC, too close to the Thu 14:02 slot. |
+| Moved, for the plan | no order holds the old slot; the move lets more orders fit | Moved to SAT-02 at Thu 16:40 UTC to fit more orders overall. |
 | No access | no satellite passes within the off-nadir limit during the window | Rejected: no satellite passes within 30° off-nadir during the window. |
 | Dark | passes exist, but the sun is too low at every collection slot | Rejected: the target is in darkness at every collection slot in the window. |
-| Taken | every slot conflicts with a scheduled order or falls on a full orbit | Rejected: all 4 slots are taken. The best one, SAT-03 at 09:12 UTC, is on a full orbit (ORD-118, priority 4). |
-| Bumped | the order was scheduled, lost its slot to a named order, and no other pass fits | Bumped: ORD-201 (priority 5) now collects on SAT-07 at 14:01 UTC, too close to the 14:02 slot, and no other pass fits. |
+| Taken | every slot conflicts with a scheduled order or falls on a full orbit | Rejected: all 4 slots are taken. The best one, SAT-03 at Fri 09:12 UTC, is on a full orbit (ORD-118, priority 4). |
+| Bumped | the order was scheduled, lost its slot to a named order (or its orbit filled up), and no other pass fits | Bumped: ORD-201 (priority 5) now collects on SAT-07 at Thu 14:01 UTC, too close to the Thu 14:02 slot, and no other pass fits. Or: Bumped: the SAT-07 orbit holding the Thu 14:02 slot is full (ORD-31, priority 5) and no other pass fits. |
+| Not decided yet | the order was never placed, and its window runs past the end of the plan horizon | Not decided yet: the window runs past the plan horizon, which ends Sun 14:05 UTC. |
 
-Rejected and bumped are final: later runs leave those orders alone. The examples show the sentence shapes; the satellites, times and order ids come from the plan. Property tests over many seeded scenarios check that every order has a reason and that the reason's condition holds.
+Times in reasons always carry the weekday. A plan covers only now to the end of its horizon, so a rejection speaks only of that part of the window: when the window started before the run, or ends after the horizon, the sentence says so, for example "Rejected: no satellite passes within 30° off-nadir from Thu 14:05 UTC to the end of the window." An order still waiting for its window to come inside the horizon shows as Waiting and is planned again by the next run. Rejected and bumped are final: later runs leave those orders alone. The examples show the sentence shapes; the satellites, times and order ids come from the plan. Property tests over many seeded scenarios check that every order has a reason and that the reason's condition holds, and a second test checks every sentence against the order's whole stored window and all of its passes, not only the part the plan looked at.
 
 ## Run it locally
 
@@ -112,7 +113,7 @@ uv run pytest -q                    # planner unit tests, Django and GraphQL int
 cd web && npm run lint && npm run typecheck && npm test
 ```
 
-The Python suite includes Hypothesis property tests on generated instances: no overlaps, gaps and orbit capacity respected, each order at most once, frozen collections kept, CP-SAT never below greedy, and the reason check above. `npm run e2e` runs a Playwright smoke test (load, schedule, add a rush order, see a moved or bumped order) plus an axe accessibility check against the local servers. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full list that CI runs.
+The Python suite includes Hypothesis property tests on generated instances: no overlaps, gaps and orbit capacity respected, each order at most once, frozen collections kept, CP-SAT never below greedy, and the reason check above. `npm run e2e` runs a Playwright smoke test (load, schedule, add a rush order, see a moved or bumped order) plus an axe accessibility check against the local servers; these two run locally, not in CI. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full list that CI runs.
 
 ## Benchmarks
 
@@ -158,7 +159,7 @@ The orders, customers and priorities are synthetic. Preset targets cluster aroun
 - Targets are points. There are no area targets.
 - The sensor, slew, settle and per-orbit limits are synthetic numbers, not any real satellite's.
 - Orbits refresh once a day, so the orbit data can be up to a day older than it would be with more frequent downloads.
-- The live function has one vCPU, and each live solve is capped at 5 s. Larger problems run in the benchmark script, not in the demo.
+- The live function has one vCPU. In a live run the CP-SAT search is capped at 5 s; model building and the reasons come on top of that. A live run builds the CP-SAT model only for up to 25,000 opportunities and 150,000 candidate conflict pairs; a bigger sandbox gets the greedy plan, topped up, and the run says so. New orders must end by the end of the plan horizon. Larger problems run in the benchmark script, not in the demo.
 - A sandbox expires 6 hours after its last use. It holds at most 300 orders, takes one schedule run every 2 seconds, and at most 500 sandboxes are live at once (the oldest idle one goes first).
 - The map draws the ground track of the selected satellite for the next 6 hours only.
 - Below 480 px wide, phones get a summary view that runs one schedule automatically, not the full workspace.
