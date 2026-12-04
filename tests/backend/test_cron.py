@@ -16,7 +16,7 @@ from tests.backend.test_fleet import FIXTURE_CSV, FakeHttp
 
 URL = "/api/cron/daily"
 SECRET = "test-cron-secret"
-KEYS = {"orbits", "preset_day", "purged", "elapsed_s"}
+KEYS = {"orbits", "preset_day", "purged", "pruned", "elapsed_s"}
 
 
 @pytest.fixture(autouse=True)
@@ -198,7 +198,10 @@ def test_preset_failure_returns_500_naming_the_step(preset, monkeypatch, caplog)
     assert "SAT-07" not in resp.content.decode()
     assert "SAT-07" not in caplog.text and SECRET not in caplog.text
     assert any("preset" in r.getMessage() for r in caplog.records)
-    assert Sandbox.objects.filter(pk=expired.pk).exists()
+    # The other steps still ran.
+    assert body["failed"] == ["preset"]
+    assert body["purged"] == 1
+    assert not Sandbox.objects.filter(pk=expired.pk).exists()
 
 
 @pytest.mark.django_db
@@ -212,3 +215,101 @@ def test_purge_failure_returns_500_naming_the_step(preset, monkeypatch):
     resp = _get()
     assert resp.status_code == 500
     assert resp.json()["step"] == "purge"
+    assert resp.json()["failed"] == ["purge"]
+    assert resp.json()["pruned"]["fetch_attempts"] >= 0  # pruning still ran
+
+
+# Storage pruning ------------------------------------------------------------------------------
+
+
+def _copy_preset(preset, day, anchor, snapshot=None) -> PresetScenario:
+    return PresetScenario.objects.create(
+        day=day,
+        snapshot=snapshot or preset.snapshot,
+        anchor_at=anchor,
+        built_at=anchor,
+        orders_json=[],
+        opportunities_json={},
+        diagnostics_json={},
+    )
+
+
+def _snapshot(fetched_at, good=True) -> OrbitSnapshot:
+    return OrbitSnapshot.objects.create(
+        fetched_at=fetched_at,
+        source=OrbitSnapshot.SOURCE_CELESTRAK,
+        csv_text="x",
+        epoch_min=fetched_at,
+        epoch_max=fetched_at,
+        is_good=good,
+    )
+
+
+@pytest.mark.django_db
+def test_prune_presets_keeps_live_and_covering_ones(preset):
+    anchor = preset.anchor_at  # covers NOW (anchor + 6 h)
+    old_free = _copy_preset(preset, DAY - timedelta(days=9), anchor - timedelta(days=9))
+    old_used = _copy_preset(preset, DAY - timedelta(days=8), anchor - timedelta(days=8))
+    recent = _copy_preset(preset, DAY - timedelta(days=2), anchor - timedelta(days=2))
+    Sandbox.objects.create(
+        preset=old_used, created_at=NOW, last_used_at=NOW, expires_at=NOW + timedelta(hours=1)
+    )
+    assert cron.prune_presets(NOW) == 1
+    kept = set(PresetScenario.objects.values_list("pk", flat=True))
+    assert kept == {preset.pk, old_used.pk, recent.pk}  # recent still covers NOW
+    assert old_free.pk not in kept
+
+
+@pytest.mark.django_db
+def test_prune_snapshots_keeps_referenced_newest_good_and_fixture(preset):
+    fixture = preset.snapshot
+    unused_old = _snapshot(NOW - timedelta(days=5))
+    used = _snapshot(NOW - timedelta(days=4))
+    newest_good = _snapshot(NOW - timedelta(hours=2))  # newer than the fixture's epoch
+    bad_new = _snapshot(NOW - timedelta(hours=1), good=False)
+    _copy_preset(preset, DAY - timedelta(days=1), preset.anchor_at - timedelta(days=1), used)
+    assert cron.prune_snapshots() == 2
+    kept = set(OrbitSnapshot.objects.values_list("pk", flat=True))
+    assert kept == {fixture.pk, used.pk, newest_good.pk}
+    assert unused_old.pk not in kept and bad_new.pk not in kept
+
+
+@pytest.mark.django_db
+def test_prune_fetch_attempts_keeps_recent_and_the_latest():
+    old = [FetchAttempt.objects.create(at=NOW - timedelta(days=d)) for d in (60, 45)]
+    recent = FetchAttempt.objects.create(at=NOW - timedelta(days=3))
+    assert cron.prune_fetch_attempts(NOW) == 2
+    assert list(FetchAttempt.objects.values_list("pk", flat=True)) == [recent.pk]
+    assert not FetchAttempt.objects.filter(pk__in=[a.pk for a in old]).exists()
+    # The newest row carries the 2 h guard and the backoff flag, so it is never deleted.
+    FetchAttempt.objects.all().delete()
+    latest = FetchAttempt.objects.create(at=NOW - timedelta(days=90), skip_next_daily=True)
+    assert cron.prune_fetch_attempts(NOW) == 0
+    assert FetchAttempt.objects.filter(pk=latest.pk).exists()
+
+
+@pytest.mark.django_db
+def test_cron_prunes_after_the_purge(preset, monkeypatch):
+    _fake_http(monkeypatch)
+    _expired_sandbox(preset)
+    stale = _copy_preset(preset, DAY - timedelta(days=9), preset.anchor_at - timedelta(days=9))
+    body = _get().json()
+    assert body["purged"] == 1
+    assert body["pruned"]["presets"] == 1
+    assert not PresetScenario.objects.filter(pk=stale.pk).exists()
+
+
+@pytest.mark.django_db
+def test_one_failed_prune_step_does_not_skip_the_others(preset, monkeypatch):
+    _fake_http(monkeypatch)
+    FetchAttempt.objects.create(at=NOW - timedelta(days=60))
+
+    def boom(*args):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(cron, "prune_presets", boom)
+    resp = _get()
+    assert resp.status_code == 500
+    body = resp.json()
+    assert body["failed"] == ["prune_presets"]
+    assert body["pruned"]["fetch_attempts"] >= 1
