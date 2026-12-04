@@ -12,7 +12,6 @@ dependencies = [
     "numpy>=2.0",
     "sgp4>=2.23",
     "pyyaml>=6.0",
-    "whitenoise>=6.7",
     "python-dotenv>=1.2.4",
     "strawberry-graphql>=0.345.0",
 ]
