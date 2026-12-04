@@ -24,7 +24,7 @@ Each visitor gets a private sandbox, so one person's rush orders never show up f
 - `api/index.py`: the Vercel entry point, a WSGI wrapper around the Django project.
 - `backend/`: Django 6 with Strawberry GraphQL. The `fleet` app holds satellites and orbit snapshots; `sandboxes` holds orders, plans, assignments and the per-order event history; `gql` holds the schema.
 - `planner/`: the scheduling core in plain Python, numpy and OR-Tools. It never imports Django, so it is tested and benchmarked without a database.
-- Neon Postgres stores everything. A daily Vercel cron refreshes orbits, builds the day's preset scenario and deletes expired sandboxes.
+- Neon Postgres stores everything. A daily Vercel cron refreshes orbits, builds the day's preset scenario, deletes expired sandboxes, and prunes presets, orbit snapshots and fetch records that nothing uses any more.
 
 ## How scheduling works
 
@@ -53,7 +53,7 @@ These parameters are synthetic. They live in `planner/params.py`.
 
 Priorities 1 to 5 are worth 1, 2, 4, 7 and 10 points, so one priority-5 order outweighs a priority-4 and a priority-2 order together. CP-SAT maximises `2 × value scheduled − 1 × orders moved`, so moving an already promised order costs half a priority-1 order. The solver will move work to fit more value, but it will not shuffle the plan for nothing.
 
-Two orders on one satellite conflict when their collections overlap or leave less than the settle-and-slew gap, and each conflicting pair becomes a clause. Greedy, the baseline, takes orders by value, then by fewest options, and gives each one the earliest slot that still fits. CP-SAT starts from the greedy answer as a hint. If CP-SAT finds no solution within its limit, the run returns the greedy answer instead. After the search, a fill pass places any rejected order whose slot is in fact still free, so a rejection never hides a free slot.
+Two orders on one satellite conflict when their collections overlap or leave less than the settle-and-slew gap, and each conflicting pair becomes a clause. Greedy, the baseline, takes orders by value, then by fewest options, and gives each one the earliest slot that still fits. CP-SAT starts from the greedy answer as a hint. If CP-SAT finds no solution within its limit, or a live run is too large to build the model (see Limitations), the run returns the greedy answer instead. After the search, a fill pass places any rejected order whose slot is in fact still free, so a rejection never hides a free slot.
 
 ### Reasons
 
