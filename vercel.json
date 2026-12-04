@@ -3,6 +3,7 @@
   "outputDirectory": "web/dist",
   "functions": {
     "api/index.py": {
+      "maxDuration": 120,
       "excludeFiles": "{tests/**,web/**,bench/**,docs/**}"
     }
   },

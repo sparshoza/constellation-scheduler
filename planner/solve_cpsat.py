@@ -8,7 +8,7 @@ import time
 
 from ortools.sat.python import cp_model
 
-from planner.conflicts import Placement, conflict_pairs
+from planner.conflicts import Placement, conflict_pairs, pair_candidates
 from planner.model import Assignment, Opportunity, OrderSpec, SolveInput, SolveResult
 from planner.params import LIVE_TIME_LIMIT_S, MAX_PER_REV, MOVE_PENALTY, SOLVER_SEED, VALUE_SCALE
 from planner.solve_greedy import solve_greedy
@@ -118,10 +118,34 @@ def _fallback(
     return a if _objective(inp, by_id, a) > _objective(inp, by_id, b) else b
 
 
+def _too_large(
+    opps: list[Opportunity],
+    max_opportunities: int | None,
+    max_pair_candidates: int | None,
+    build_deadline_s: float | None,
+) -> bool:
+    if max_opportunities is not None and len(opps) > max_opportunities:
+        return True
+    if build_deadline_s is not None and time.perf_counter() >= build_deadline_s:
+        return True
+    return max_pair_candidates is not None and pair_candidates(opps) > max_pair_candidates
+
+
 def solve_cpsat(
-    inp: SolveInput, time_limit_s: float = LIVE_TIME_LIMIT_S, workers: int | None = None
+    inp: SolveInput,
+    time_limit_s: float = LIVE_TIME_LIMIT_S,
+    workers: int | None = None,
+    max_opportunities: int | None = None,
+    max_pair_candidates: int | None = None,
+    build_deadline_s: float | None = None,
 ) -> SolveResult:
     """Schedule with CP-SAT, then fill any slot left free.
+
+    The time limit bounds only the search. To bound the whole call, a live caller passes size
+    limits and a build deadline (a time.perf_counter() value): when the problem has more
+    opportunities or candidate conflict pairs than allowed, or the deadline has passed before
+    the model is built, no model is built and the result is the greedy fallback with status
+    TOO_LARGE. Benchmarks pass none of them.
 
     Determinism: with workers=1 and the fixed seed a solve is reproducible. Multi-worker solves
     are not bit-reproducible when the time limit is reached, since workers race; use workers=1
@@ -136,6 +160,18 @@ def solve_cpsat(
     opps: list[Opportunity] = [
         o for order in inp.orders for o in inp.opportunities.get(order.id, [])
     ]
+    if _too_large(opps, max_opportunities, max_pair_candidates, build_deadline_s):
+        known = {o.id: o for o in opps}
+        assignments = _fallback(inp, greedy, by_id, known)
+        return SolveResult(
+            solver="CPSAT",
+            status="TOO_LARGE",
+            assignments=assignments,
+            value=sum(by_id[oid].value for oid in assignments),
+            objective=_objective(inp, by_id, assignments),
+            best_bound=None,
+            solve_ms=(time.perf_counter() - t0) * 1000.0,
+        )
     model = cp_model.CpModel()
     x = [model.NewBoolVar(f"x{k}") for k in range(len(opps))]
     index = {o.id: k for k, o in enumerate(opps)}

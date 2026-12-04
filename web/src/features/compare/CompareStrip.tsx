@@ -34,6 +34,8 @@ function Side({ name, plan, max, ink }: { name: string; plan: Summary; max: numb
 
 /** The trade in one line, only when both runs exist. */
 function difference(cpsat: PlanSummaryFieldsFragment, greedy: PlanSummaryFieldsFragment): string {
+  // Over the live size or time budget no CP-SAT model is built, so there is no trade to report.
+  if (cpsat.status === "TOO_LARGE") return "Too large for a live CP-SAT solve: this plan is the greedy fallback, topped up.";
   const value = cpsat.value - greedy.value;
   const orders = cpsat.scheduledCount - greedy.scheduledCount;
   if (value === 0 && orders === 0) return "Both place the same value and the same number of orders.";

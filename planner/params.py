@@ -19,6 +19,12 @@ PRESET_SEED = 20261203
 VALUE_SCALE = 2
 MOVE_PENALTY = 1
 LIVE_TIME_LIMIT_S = 5.0
+# Live plans (pipeline.plan) skip the CP-SAT model when the problem is bigger than these, or when
+# preparing it already took LIVE_BUILD_BUDGET_S, and keep the greedy fallback (status TOO_LARGE).
+# The preset scenario needs about 6,000 opportunities and 60,000 candidate pairs.
+LIVE_MAX_OPPORTUNITIES = 25_000
+LIVE_MAX_PAIR_CANDIDATES = 150_000
+LIVE_BUILD_BUDGET_S = 2.0
 BENCH_TIME_LIMIT_S = 30.0
 SOLVER_SEED = 7
 RUSH_LOOKAHEAD_H = 12

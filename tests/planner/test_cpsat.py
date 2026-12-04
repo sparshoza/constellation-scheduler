@@ -337,3 +337,45 @@ def test_fallback_never_worse_than_greedy(i):
     assert res.objective >= greedy.objective
     for oid in i.frozen:
         assert res.assignments[oid].opportunity_id == i.previous[oid]
+
+
+# Live size and time budget --------------------------------------------------------------------
+
+
+def _contended():
+    orders = [order("A", 5), order("B", 3), order("C", 1)]
+    opps = [opp("A", 0), opp("B", 5, k=0), opp("B", 2000, k=1), opp("C", 10)]
+    return inp(orders, opps)
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [
+        {"max_opportunities": 3},
+        {"max_pair_candidates": 1},
+        {"build_deadline_s": 0.0},  # already passed when the model would be built
+    ],
+)
+def test_too_large_skips_the_model_and_uses_the_greedy_fallback(limits):
+    i = _contended()
+    with mock.patch.object(cp_model, "CpModel", side_effect=AssertionError("model built")):
+        res = solve_cpsat(i, **limits)
+    assert (res.solver, res.status, res.best_bound) == ("CPSAT", "TOO_LARGE", None)
+    greedy = solve_greedy(i)
+    assert res.value >= greedy.value
+    assert validate(res, i) == []  # still a feasible plan
+
+
+def test_within_the_limits_the_model_is_solved():
+    res = solve_cpsat(
+        _contended(), max_opportunities=4, max_pair_candidates=100, build_deadline_s=math.inf
+    )
+    assert res.status == "OPTIMAL"
+
+
+def test_pair_candidates_bound_the_conflict_pairs():
+    from planner.conflicts import conflict_pairs, pair_candidates
+
+    opps = [opp("A", 0), opp("B", 5), opp("C", 10), opp("D", 400), opp("E", 1, sat="SAT-02")]
+    assert pair_candidates(opps) == 3  # A-B, A-C, B-C; D is too far, E on another satellite
+    assert pair_candidates(opps) >= len(conflict_pairs(opps))

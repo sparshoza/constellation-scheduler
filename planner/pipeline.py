@@ -6,6 +6,7 @@ on the same input as the comparison plan and never sets a status (spec 7.7).
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 
 from planner import access, explain
@@ -19,7 +20,14 @@ from planner.model import (
     SolveInput,
     SolveResult,
 )
-from planner.params import FROZEN_WINDOW_S, HORIZON_H, LIVE_TIME_LIMIT_S
+from planner.params import (
+    FROZEN_WINDOW_S,
+    HORIZON_H,
+    LIVE_BUILD_BUDGET_S,
+    LIVE_MAX_OPPORTUNITIES,
+    LIVE_MAX_PAIR_CANDIDATES,
+    LIVE_TIME_LIMIT_S,
+)
 from planner.solve_cpsat import solve_cpsat
 from planner.solve_greedy import solve_greedy
 
@@ -111,6 +119,7 @@ def plan(
     time_limit_s: float = LIVE_TIME_LIMIT_S,
     horizon_end_s: float | None = None,
     defer_past_horizon: bool | None = None,
+    build_budget_s: float = LIVE_BUILD_BUDGET_S,
 ) -> PlanOutcome:
     """Plan every order at now over [now, horizon end] (default now + HORIZON_H).
 
@@ -118,10 +127,21 @@ def plan(
     REJECTED one passes through unchanged. States for ids not in orders are ignored. The
     summary counts the orders in the solve (REJECTED ones excluded). defer_past_horizon is
     passed to explain.decide (None: params.DEFER_ORDERS_PAST_HORIZON).
+
+    Live size limits apply (LIVE_MAX_OPPORTUNITIES, LIVE_MAX_PAIR_CANDIDATES), and the CP-SAT
+    model is built only if this call has used less than build_budget_s so far; otherwise the
+    CP-SAT plan is the greedy fallback with status TOO_LARGE and the summary says so.
     """
+    started = time.perf_counter()
     inp, w_diags = solve_input(orders, states, opps, diags, now_s, horizon_end_s)
     greedy = solve_greedy(inp)
-    cpsat = solve_cpsat(inp, time_limit_s=time_limit_s)
+    cpsat = solve_cpsat(
+        inp,
+        time_limit_s=time_limit_s,
+        max_opportunities=LIVE_MAX_OPPORTUNITIES,
+        max_pair_candidates=LIVE_MAX_PAIR_CANDIDATES,
+        build_deadline_s=started + build_budget_s,
+    )
     ids = {o.id for o in orders}
     decisions = explain.decide(
         inp,

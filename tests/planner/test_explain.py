@@ -567,6 +567,14 @@ def test_summary():
     )
 
 
+def test_summary_says_when_the_live_solve_was_skipped():
+    res = SolveResult("CPSAT", "TOO_LARGE", {"A": None}, 4, 8, None, 2300.0)
+    assert summary(res, {}, 300) == (
+        "Too large for a live CP-SAT solve, so the greedy fallback scheduled 1 of 300 orders, "
+        "4 value points, 0 orders moved, 0 bumped, in 2.3 s."
+    )
+
+
 def test_summary_singular_and_greedy():
     decisions = {
         "A": _dec("A", "MOVED", "MOVED_PLAN", True),

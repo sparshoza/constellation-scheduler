@@ -175,3 +175,17 @@ it("on a phone, says when the stored sandbox was replaced", async () => {
   act(() => rememberSandbox(new Headers({ "X-Sandbox-Id": "sb-new", "X-Sandbox-Created": "1" }), "sb-old"));
   expect(screen.getByText("Your previous sandbox is no longer available, so a fresh one was loaded.")).toBeInTheDocument();
 });
+
+it("says when the CP-SAT plan was too large for a live solve and is the greedy fallback", async () => {
+  stubWidth(1440);
+  const fallback = {
+    cpsat: { value: 600, scheduledCount: 150, solveMs: 2300, status: "TOO_LARGE" },
+    greedy: { value: 571, scheduledCount: 150, solveMs: 20, status: "FEASIBLE" },
+  };
+  stubGraphql({ Shell: { ...shell, compare: fallback }, Orders: { orders: [] }, Fleet: { fleet }, Capacity: { capacity: [] } });
+  renderWithClient(<App />);
+  expect(
+    await screen.findByText("Too large for a live CP-SAT solve: this plan is the greedy fallback, topped up."),
+  ).toBeInTheDocument();
+  expect(screen.queryByText(/CP-SAT against greedy:/)).not.toBeInTheDocument();
+});

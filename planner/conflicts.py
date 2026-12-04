@@ -43,6 +43,20 @@ def conflict_pairs(opps: list[Opportunity]) -> list[tuple[int, int]]:
     return pairs
 
 
+def pair_candidates(opps: list[Opportunity]) -> int:
+    """How many pairs conflict_pairs would test: same satellite, starts within
+    MAX_CONFLICT_SPAN_S. An upper bound on the conflict pairs, counted in O(n log n)."""
+    by_sat: dict[str, list[float]] = {}
+    for opp in opps:
+        by_sat.setdefault(opp.sat_id, []).append(opp.start_s)
+    total = 0
+    for starts in by_sat.values():
+        starts.sort()
+        for i, s in enumerate(starts):
+            total += bisect_right(starts, s + MAX_CONFLICT_SPAN_S) - i - 1
+    return total
+
+
 class Placement:
     """Opportunities placed so far, with conflict and revolution-capacity checks."""
 

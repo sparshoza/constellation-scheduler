@@ -618,18 +618,21 @@ def check_reason(
 def summary(result: SolveResult, decisions: dict[str, Decision], total_orders: int) -> str:
     """One line for the plan. Counts only decisions this plan changed. "Bumped" counts orders
     that were placed before and are rejected now, whatever the rejection reason."""
-    solver = {"CPSAT": "CP-SAT", "GREEDY": "Greedy"}[result.solver]
     moved = sum(1 for d in decisions.values() if d.changed and d.status == "MOVED")
     bumped = sum(
         1
         for d in decisions.values()
         if d.changed and d.status == "REJECTED" and "previous_opportunity_id" in d.reason.facts
     )
-    return (
-        f"{solver} scheduled {len(result.assignments)} of {_plural(total_orders, 'order')}, "
-        f"{_plural(result.value, 'value point')}, {_plural(moved, 'order')} moved, "
-        f"{bumped} bumped, solved in {result.solve_ms / 1000.0:.1f} s ({result.status.lower()})."
+    counts = (
+        f"scheduled {len(result.assignments)} of {_plural(total_orders, 'order')}, "
+        f"{_plural(result.value, 'value point')}, {_plural(moved, 'order')} moved, {bumped} bumped"
     )
+    seconds = f"{result.solve_ms / 1000.0:.1f} s"
+    if result.status == "TOO_LARGE":
+        return f"Too large for a live CP-SAT solve, so the greedy fallback {counts}, in {seconds}."
+    solver = {"CPSAT": "CP-SAT", "GREEDY": "Greedy"}[result.solver]
+    return f"{solver} {counts}, solved in {seconds} ({result.status.lower()})."
 
 
 __all__ = ["CODES", "check_reason", "decide", "render", "summary"]

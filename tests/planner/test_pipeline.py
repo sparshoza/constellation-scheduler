@@ -21,7 +21,13 @@ from planner.model import (
     Reason,
     Target,
 )
-from planner.params import COLLECTION_S, FROZEN_WINDOW_S, HORIZON_H
+from planner.params import (
+    COLLECTION_S,
+    FROZEN_WINDOW_S,
+    HORIZON_H,
+    LIVE_MAX_OPPORTUNITIES,
+    LIVE_MAX_PAIR_CANDIDATES,
+)
 from planner.solve_greedy import solve_greedy
 from tests.planner import preset
 
@@ -316,3 +322,34 @@ def test_every_order_has_a_true_reason_through_plan(hour, minute, gap_min, data)
         else:
             assert check_reason(d, inp2, second.cpsat, diags2w) == [], (oid, d)
     assert math.isfinite(second.cpsat.solve_ms)
+
+
+def test_over_the_build_budget_the_plan_is_the_greedy_fallback_and_says_so():
+    h0, h1 = opp("H", at(12), k=0), opp("H", at(12) + 1000.0, k=1)
+    l0 = opp("L", at(12) + 5.0)
+    opps, diags = world(h0, h1, l0)
+    orders = [order("H", 5), order("L", 4)]
+    out = pipeline.plan(orders, submitted("H", "L"), opps, diags, FLEET, at(10), build_budget_s=0.0)
+    assert out.cpsat.status == "TOO_LARGE"
+    inp, w_diags = pipeline.solve_input(orders, submitted("H", "L"), opps, diags, at(10))
+    for d in out.decisions.values():
+        assert check_reason(d, inp, out.cpsat, w_diags) == [], d
+    assert out.summary.startswith(
+        "Too large for a live CP-SAT solve, so the greedy fallback scheduled 1 of 2 orders"
+    )
+
+
+def test_live_plans_use_the_size_limits(monkeypatch):
+    seen = {}
+    real = pipeline.solve_cpsat
+
+    def spy(inp, **kwargs):
+        seen.update(kwargs)
+        return real(inp, **kwargs)
+
+    monkeypatch.setattr(pipeline, "solve_cpsat", spy)
+    opps, diags = world(opp("A", at(12)))
+    pipeline.plan([order("A")], submitted("A"), opps, diags, FLEET, at(10))
+    assert seen["max_opportunities"] == LIVE_MAX_OPPORTUNITIES
+    assert seen["max_pair_candidates"] == LIVE_MAX_PAIR_CANDIDATES
+    assert seen["build_deadline_s"] is not None
