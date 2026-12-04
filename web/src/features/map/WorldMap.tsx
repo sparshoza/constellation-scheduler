@@ -10,7 +10,6 @@ import { gqlRequest } from "@/api/client";
 import { cn } from "@/lib/utils";
 import { GroundTracksDocument } from "@/gql/graphql";
 import { useOrders } from "@/features/orders/queries";
-import { HORIZON_H, useCurrentHour } from "@/features/timeline/horizon";
 import { HOUR_MS } from "@/features/timeline/view";
 import { pickPoint, usePick } from "@/state/pick";
 import { selectOrder, useSelection } from "@/state/selection";
@@ -21,8 +20,14 @@ const H = 480;
 const GLYPH_PX = 9;
 const SELECTED_SCALE = 1.7;
 const HIT_R = 8;
-/** One sample every two minutes: 2161 points for 72 h, about half the payload of the 60 s default. */
-export const TRACK_STEP_S = 120;
+/**
+ * The ground track covers the selected satellite's next few hours: about four orbits, enough to see
+ * where it goes next without the 72 h band that piles up at the poles and hides the targets.
+ */
+export const TRACK_HOURS = 6;
+/** One sample a minute: 361 points for 6 h, smooth at this scale. */
+export const TRACK_STEP_S = 60;
+const MINUTE_MS = 60_000;
 
 // Equal Earth keeps land areas true to size, so a cluster of targets reads as a cluster, and it
 // still shows the whole globe in one frame. The land comes bundled with the app (Natural Earth
@@ -37,29 +42,35 @@ function project(lon: number, lat: number): [number, number] | null {
   return projection([lon, lat]);
 }
 
-function useGroundTrack(satId: string | null, from: number) {
-  const fromTime = new Date(from).toISOString();
-  const toTime = new Date(from + HORIZON_H * HOUR_MS).toISOString();
+/**
+ * The selected satellite's track from the minute it is fetched to TRACK_HOURS later, so "the next
+ * 6 hours" is literal. A fetched track is reused for 15 minutes, then refetched when shown again.
+ */
+function useGroundTrack(satId: string | null) {
   return useQuery({
-    queryKey: ["groundTrack", satId, fromTime, toTime, TRACK_STEP_S],
-    queryFn: () => gqlRequest(GroundTracksDocument, { satIds: [satId ?? ""], fromTime, toTime, stepSeconds: TRACK_STEP_S }),
+    queryKey: ["groundTrack", satId, TRACK_HOURS, TRACK_STEP_S],
+    queryFn: () => {
+      const from = Math.floor(Date.now() / MINUTE_MS) * MINUTE_MS;
+      const fromTime = new Date(from).toISOString();
+      const toTime = new Date(from + TRACK_HOURS * HOUR_MS).toISOString();
+      return gqlRequest(GroundTracksDocument, { satIds: [satId ?? ""], fromTime, toTime, stepSeconds: TRACK_STEP_S });
+    },
     enabled: satId !== null,
-    staleTime: Infinity,
+    staleTime: 15 * MINUTE_MS,
     select: (data) => data.groundTracks[0]?.points ?? [],
   });
 }
 
 /**
  * The world map: every order as a target drawn with its status glyph, the selected order marked by a
- * larger glyph and a ring, and the ground track of the selected satellite over the horizon. The
+ * larger glyph and a ring, and the ground track of the selected satellite over its next hours. The
  * order table is the keyboard path; the caption below is the map's text description.
  */
 export function WorldMap() {
   const orders = useOrders();
   const { selectedOrderId, selectedSatId } = useSelection();
   const { picking, marker } = usePick();
-  const horizonStart = useCurrentHour();
-  const track = useGroundTrack(selectedSatId, horizonStart);
+  const track = useGroundTrack(selectedSatId);
 
   const list = orders.data?.orders;
   const targets = useMemo(
@@ -127,7 +138,7 @@ export function WorldMap() {
         <path d={SPHERE_PATH} fill="var(--surface)" stroke="var(--border)" />
         <path d={LAND_PATH} fill="var(--map-land)" />
         {trackPaths.map((d, i) => (
-          <path key={i} d={d} data-track-segment fill="none" stroke="var(--text)" strokeWidth="1" strokeLinejoin="round" style={{ strokeOpacity: "var(--track-opacity)" }} />
+          <path key={i} d={d} data-track-segment fill="none" stroke="var(--text)" strokeWidth="1.25" strokeLinejoin="round" />
         ))}
         {trackStart && selectedSatId && (
           <g data-testid="track-label" transform={`translate(${trackStart[0]} ${trackStart[1]})`}>
@@ -205,7 +216,7 @@ function describe(a: {
     total === 0 ? "No targets yet." : `${total} ${total === 1 ? "target" : "targets"}: ${counts.join(", ")}.`,
   ];
   if (a.selected) parts.push(`Selected: ${a.selected}.`);
-  if (a.trackState === "shown") parts.push(`Ground track of ${a.satId} for the next ${HORIZON_H} hours.`);
+  if (a.trackState === "shown") parts.push(`Ground track of ${a.satId} for the next ${TRACK_HOURS} hours.`);
   else if (a.trackState === "loading") parts.push(`Loading the ground track of ${a.satId}.`);
   else if (a.trackState === "failed") parts.push(`The ground track of ${a.satId} could not be loaded.`);
   else parts.push("Select a satellite row in the timeline, or an order that is placed, to draw its ground track.");

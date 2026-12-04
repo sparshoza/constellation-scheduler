@@ -8,12 +8,11 @@ import { MobileSummary } from "@/features/summary/MobileSummary";
 import { Timeline } from "@/features/timeline/Timeline";
 import { useSelection } from "@/state/selection";
 import { Header } from "./Header";
+import { WORKSPACE_MIN_PX } from "./layout";
 import { Region } from "./Region";
 import { BarLegend, StatusLegend } from "./StatusMark";
 import { useMediaQuery } from "./useMediaQuery";
 
-/** The width from which the full workspace fits; below it the page is a read-only summary. */
-const WORKSPACE_MIN_PX = 768;
 
 function SelectedOrder() {
   const { selectedOrderId } = useSelection();

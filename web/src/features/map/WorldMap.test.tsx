@@ -8,7 +8,7 @@ import { renderWithClient } from "@/test/render";
 import { operations, stubGraphql } from "@/test/stubFetch";
 import { WorldMap } from "./WorldMap";
 
-// Now is Fri 2026-12-04 00:30 UTC; the track covers the 72 h from 00:00.
+// Now is Fri 2026-12-04 00:30 UTC; the track covers the next 6 h, from 00:30 to 06:30.
 const track = (satId: string) => ({
   groundTracks: [
     {
@@ -96,7 +96,7 @@ describe("WorldMap", () => {
     expect(operations(mock)).not.toContain("GroundTracks");
   });
 
-  it("fetches the selected satellite's track over the horizon and draws it split at the antimeridian", async () => {
+  it("fetches the selected satellite's next 6 hours of track, at full contrast, split at the antimeridian", async () => {
     renderWithClient(<WorldMap />);
     await waitFor(() => expect(target("ord-1")).not.toBeNull());
     selectSat("SAT-02");
@@ -106,10 +106,15 @@ describe("WorldMap", () => {
       .find((b) => b.query.includes("query GroundTracks"));
     expect(call?.variables).toMatchObject({
       satIds: ["SAT-02"],
-      fromTime: "2026-12-04T00:00:00.000Z",
-      toTime: "2026-12-07T00:00:00.000Z",
+      fromTime: "2026-12-04T00:30:00.000Z",
+      toTime: "2026-12-04T06:30:00.000Z",
     });
     expect(screen.getByTestId("track-label")).toHaveTextContent("SAT-02");
+    for (const path of document.querySelectorAll<SVGPathElement>("[data-track-segment]")) {
+      expect(path.style.strokeOpacity).toBe("");
+      expect(path.getAttribute("stroke-opacity")).toBeNull();
+    }
+    expect(screen.getByText(/Ground track of SAT-02 for the next 6 hours\./)).toBeInTheDocument();
   });
 
   it("never shows a real orbit name", async () => {

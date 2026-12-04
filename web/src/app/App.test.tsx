@@ -1,8 +1,9 @@
-import { screen } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
+import { rememberSandbox } from "@/api/sandbox";
 import { afterEach, expect, it, vi } from "vitest";
 import { bumpedOrder, fleet, scheduledOrder, submittedOrder } from "@/test/fixtures";
 import { renderWithClient } from "@/test/render";
-import { stubGraphql } from "@/test/stubFetch";
+import { operations, stubGraphql } from "@/test/stubFetch";
 import { App } from "./App";
 
 const shell = {
@@ -76,17 +77,17 @@ it("keys the map by symbol and the timeline by bar, once each, with Bumped named
   expect(screen.getAllByRole("list", { name: /key$/ })).toHaveLength(2);
 });
 
-it("shows the full workspace at 768 px", async () => {
-  stubWidth(768);
+it("shows the full workspace from 480 px, so 200% zoom on a 1440 px window keeps the controls", async () => {
+  stubWidth(480);
   stubGraphql({ Shell: shell, Orders: { orders: [] }, Fleet: { fleet }, Capacity: { capacity: [] } });
   renderWithClient(<App />);
   expect(screen.getByRole("button", { name: "Schedule" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { level: 2, name: "Timeline" })).toBeInTheDocument();
 });
 
-it("below 768 px shows a read-only summary: the comparison, counts by status and every reason", async () => {
+it("below 480 px shows a read-only summary: the comparison, counts by status and every reason", async () => {
   stubWidth(375);
-  stubGraphql({
+  const mock = stubGraphql({
     Shell: { ...shell, compare },
     Orders: { orders: [scheduledOrder, bumpedOrder, submittedOrder] },
     Fleet: { fleet },
@@ -94,7 +95,7 @@ it("below 768 px shows a read-only summary: the comparison, counts by status and
   const { container } = renderWithClient(<App />);
 
   expect(screen.getByRole("heading", { level: 1, name: "Constellation Scheduler" })).toBeInTheDocument();
-  expect(screen.getByText(/read-only summary/)).toBeInTheDocument();
+  expect(screen.getByText(/read-only summary/)).toHaveTextContent("at least 480 pixels wide");
   expect(await screen.findByText("CP-SAT against greedy: +83 value, +14 orders.")).toBeInTheDocument();
 
   const counts = await screen.findByRole("list", { name: "Orders by status" });
@@ -108,20 +109,63 @@ it("below 768 px shows a read-only summary: the comparison, counts by status and
   expect(list).toHaveTextContent(bumpedOrder.reason?.text ?? "");
   expect(list).toHaveTextContent("ord-2");
 
-  // Read-only: no actions, no map, no timeline, no form, and no orbit names.
+  // Read-only: no actions, no map, no timeline, no form, and no orbit names. A plan exists, so no run.
   expect(screen.queryAllByRole("button")).toHaveLength(0);
   expect(screen.queryByRole("img", { name: "Map of order targets" })).not.toBeInTheDocument();
   expect(screen.queryByRole("group", { name: /Collections/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
   expect(container.innerHTML).not.toMatch(/TEST ORBIT|9000[12]/);
+  expect(operations(mock)).not.toContain("RunSchedule");
 });
 
-it("the summary's empty states point to the wider screen, not to buttons it does not have", async () => {
+it("on a phone with no plan yet, runs one schedule on load and shows the plan it made", async () => {
   stubWidth(375);
-  stubGraphql({ Shell: shell, Orders: { orders: [] }, Fleet: { fleet } });
+  let ran = false;
+  const mock = stubGraphql({
+    Shell: () => ({ ...shell, compare: ran ? compare : null }),
+    Orders: { orders: [scheduledOrder] },
+    Fleet: { fleet },
+    RunSchedule: () => {
+      ran = true;
+      return { runSchedule: { __typename: "Plan", id: "7", value: 654, solveMs: 800, summary: "" } };
+    },
+  });
+  const first = renderWithClient(<App />);
+  const status = screen.getByRole("status", { name: "First schedule" });
+  await waitFor(() => expect(status).toHaveTextContent("Ran a first schedule: value 654, solved in 0.8 s."));
+  expect(await screen.findByText("CP-SAT against greedy: +83 value, +14 orders.")).toBeInTheDocument();
+  expect(operations(mock).filter((op) => op === "RunSchedule")).toHaveLength(1);
+
+  // Once per page load: a remount (the window crossing the breakpoint and back) does not run again.
+  first.unmount();
+  ran = false;
   renderWithClient(<App />);
-  expect(await screen.findByText("No schedule has run in this sandbox yet. Open the page on a wider screen to run one.")).toBeInTheDocument();
+  await screen.findByText(/No schedule has run in this sandbox yet/);
+  expect(operations(mock).filter((op) => op === "RunSchedule")).toHaveLength(1);
+});
+
+it("on a phone, a rate-limited first run says when the next can run and does not retry", async () => {
+  stubWidth(375);
+  const mock = stubGraphql({
+    Shell: shell,
+    Orders: { orders: [] },
+    Fleet: { fleet },
+    RunSchedule: { runSchedule: { __typename: "RateLimited", retryAfterSeconds: 1.2 } },
+  });
+  renderWithClient(<App />);
+  const status = screen.getByRole("status", { name: "First schedule" });
+  await waitFor(() => expect(status).toHaveTextContent("Schedule runs again in 2 s. Reload the page then to see a plan."));
+  expect(await screen.findByText("No schedule has run in this sandbox yet.")).toBeInTheDocument();
   expect(await screen.findByText("No orders in this sandbox yet.")).toBeInTheDocument();
   expect(screen.queryByText(/Press/)).not.toBeInTheDocument();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(operations(mock).filter((op) => op === "RunSchedule")).toHaveLength(1);
 });
 
+it("on a phone, says when the stored sandbox was replaced", async () => {
+  stubWidth(375);
+  stubGraphql({ Shell: { ...shell, compare }, Orders: { orders: [] }, Fleet: { fleet } });
+  renderWithClient(<App />);
+  act(() => rememberSandbox(new Headers({ "X-Sandbox-Id": "sb-new", "X-Sandbox-Created": "1" }), "sb-old"));
+  expect(screen.getByText("Your previous sandbox is no longer available, so a fresh one was loaded.")).toBeInTheDocument();
+});

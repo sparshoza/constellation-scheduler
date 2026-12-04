@@ -83,20 +83,29 @@ test("keyboard reaches and works the action bar, the timeline, the table and the
   await expect(pick).toHaveAttribute("aria-pressed", "false");
 });
 
-for (const width of [1440, 1280, 1024, 768]) {
-  test(`the workspace fits ${width} px with no sideways scroll`, async ({ page }) => {
+for (const width of [1440, 1280, 1024, 768, 480]) {
+  test(`the workspace fits ${width} px with no sideways scroll and no WCAG 2.2 AA violations`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/");
     await settled(page);
     await expect(page.getByRole("button", { name: "Schedule", exact: true })).toBeVisible();
     const overflow = await sidewaysOverflow(page);
     expect(overflow).toBeLessThanOrEqual(0);
+    expect(await violations(page), `${width} px`).toEqual([]);
   });
 }
 
-test("below 768 px the page is a read-only summary that fits and passes the same checks", async ({ page }) => {
+test("below 480 px the page is a read-only summary that runs a first schedule, fits and passes the same checks", async ({
+  page,
+}) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await page.goto("/");
+  // A fresh sandbox has no plan, so the phone runs one schedule on load.
+  await expect(page.getByRole("status", { name: "First schedule" })).toContainText(/Ran a first schedule|Schedule runs again/, {
+    timeout: 60_000,
+  });
+  await expect(page.getByText("CP-SAT against greedy:")).toBeVisible();
+  await expect(page.locator('[data-status-label]').filter({ hasText: /^Scheduled$/ }).first()).toBeVisible();
   await expect(page.getByRole("list", { name: "Orders with reasons" }).locator("li").first()).toBeVisible();
   await expect(page.getByText(/^Loading/)).toHaveCount(0);
   await expect(page.getByText(/read-only summary/)).toBeVisible();

@@ -51,7 +51,7 @@ export function CompareStrip({ readOnly = false }: { readOnly?: boolean }) {
     body = (
       <p className="text-muted">
         {readOnly
-          ? "No schedule has run in this sandbox yet. Open the page on a wider screen to run one."
+          ? "No schedule has run in this sandbox yet."
           : "No schedule yet. Press Schedule to run CP-SAT and the greedy baseline."}
       </p>
     );

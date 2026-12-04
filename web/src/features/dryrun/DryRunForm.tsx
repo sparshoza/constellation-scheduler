@@ -34,8 +34,9 @@ function initialForm(): RawForm {
   };
 }
 
+// Touch-sized below 1024px like the buttons, desktop-sized from there up.
 const INPUT =
-  "h-11 w-full min-w-0 rounded-control border border-control bg-surface px-2 text-text sm:h-9 aria-[invalid=true]:border-negative";
+  "h-(--tap-target) w-full min-w-0 rounded-control border border-control bg-surface px-2 text-text lg:h-(--control-height) aria-[invalid=true]:border-negative";
 
 function Field({ id, label, error, children }: { id: string; label: string; error?: string; children: ReactNode }) {
   return (
@@ -73,11 +74,14 @@ function slotText(answer: Answer): string | null {
   return `${slot.satId} at ${formatUtc(slot.start)}, ${Math.round(slot.offNadirDeg)}° off-nadir.`;
 }
 
-/** The scheduler's answer, in words: the slot for a yes, the orders that give way, or the reason for a no. */
+/**
+ * The scheduler's answer, in words: the slot for a yes, the orders that give way, or the reason for
+ * a no. The form places it inside a live region that is already on the page, so it is announced.
+ */
 export function DryRunAnswer({ answer, names }: { answer: Answer; names: Map<string, string> }) {
   const slot = slotText(answer);
   return (
-    <div role="status" aria-label="Check result" className="flex flex-col gap-2 border-t border-rule pt-3">
+    <div className="flex flex-col gap-2">
       {answer.verdict === "YES" && (
         <>
           <p className="font-medium">Yes, there is room.</p>
@@ -115,6 +119,9 @@ export function DryRunForm() {
   const [checked, setChecked] = useState<string | null>(null);
   const orders = useOrders();
   const result = useRef<HTMLDivElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  // Counts refused checks (client or server); each one moves focus to the first invalid field.
+  const [refusals, setRefusals] = useState(0);
 
   // A point picked on the map fills the two fields. Adjusted while rendering, not in an effect, so
   // there is no frame with the old values.
@@ -128,6 +135,7 @@ export function DryRunForm() {
     onError: (error) => {
       if (error instanceof GqlError && error.code === "VALIDATION" && isField(error.field)) {
         setErrors({ [error.field]: error.message });
+        setRefusals((n) => n + 1);
       }
     },
   });
@@ -166,6 +174,7 @@ export function DryRunForm() {
     event.preventDefault();
     const { errors: found, value } = validateForm(form, Date.now());
     setErrors(found);
+    if (Object.values(found).some(Boolean)) setRefusals((n) => n + 1);
     if (value) {
       setChecked(JSON.stringify(form));
       check.mutate(value);
@@ -176,11 +185,15 @@ export function DryRunForm() {
   const current = checked === JSON.stringify(form);
 
   // The answer lands below the form, which can sit past the bottom of the rail or the window;
-  // bring it into view when it arrives.
-  const settled = check.data ?? check.error;
+  // bring it into view when it arrives. A refused field gets focus instead (below).
+  const fieldError = check.error instanceof GqlError && check.error.code === "VALIDATION" && isField(check.error.field);
+  const shown = check.data ?? (fieldError ? null : check.error);
   useEffect(() => {
-    if (settled) result.current?.scrollIntoView?.({ block: "nearest" });
-  }, [settled]);
+    if (shown) result.current?.scrollIntoView?.({ block: "nearest" });
+  }, [shown]);
+  useEffect(() => {
+    if (refusals > 0) formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+  }, [refusals]);
   const names = new Map((orders.data?.orders ?? []).map((o) => [o.id, o.name]));
   const props = (name: FieldName) => {
     const id = `${uid}-${name}`;
@@ -197,7 +210,7 @@ export function DryRunForm() {
   const fieldProps = (name: FieldName, label: string) => ({ id: `${uid}-${name}`, label, error: errors[name] });
 
   return (
-    <form noValidate onSubmit={onSubmit} className="flex flex-col gap-3">
+    <form ref={formRef} noValidate onSubmit={onSubmit} className="flex flex-col gap-3">
       <Field {...fieldProps("name", "Name (optional)")}>
         <input {...props("name")} type="text" autoComplete="off" />
       </Field>
@@ -249,13 +262,16 @@ export function DryRunForm() {
       <p role="status" aria-label="Check progress" className="sr-only">
         {check.isPending ? "Checking the order against the current plan." : ""}
       </p>
-      <div ref={result} className="flex scroll-mb-4 flex-col gap-3 empty:hidden">
-        {current && check.isError && !(check.error instanceof GqlError && check.error.code === "VALIDATION" && isField(check.error.field)) && (
+      <div ref={result} className="flex scroll-mb-4 flex-col gap-3">
+        {current && check.isError && !fieldError && (
           <p role="alert" className="text-negative">
             The check did not run: {check.error.message}
           </p>
         )}
-        {current && check.data && <DryRunAnswer answer={check.data.canWeTake} names={names} />}
+        {/* Always on the page, empty until an answer, so screen readers announce what arrives. */}
+        <div role="status" aria-label="Check result" className={current && check.data ? "border-t border-rule pt-3" : undefined}>
+          {current && check.data && <DryRunAnswer answer={check.data.canWeTake} names={names} />}
+        </div>
       </div>
     </form>
   );

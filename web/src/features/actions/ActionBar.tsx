@@ -1,7 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { gqlRequest } from "@/api/client";
-import { onSandboxRenewed } from "@/api/sandbox";
 import { formatSolveTime } from "@/app/format";
 import { Button } from "@/components/ui/button";
 import {
@@ -10,7 +9,7 @@ import {
   RunScheduleDocument,
   type RunScheduleMutation,
 } from "@/gql/graphql";
-import { RenewalToast } from "./RenewalToast";
+import { RenewalNotice } from "./RenewalNotice";
 
 type Notice = { tone: "info" | "error"; text: string };
 type RunResult = RunScheduleMutation["runSchedule"];
@@ -76,12 +75,7 @@ function rushNotice(outcome: RushOutcome): Notice {
 export function ActionBar() {
   const queryClient = useQueryClient();
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [renewed, setRenewed] = useState(false);
   const refresh = () => void queryClient.invalidateQueries();
-
-  const closeToast = useCallback(() => setRenewed(false), []);
-
-  useEffect(() => onSandboxRenewed(() => setRenewed(true)), []);
 
   const schedule = useMutation({
     mutationFn: () => gqlRequest(RunScheduleDocument),
@@ -133,7 +127,7 @@ export function ActionBar() {
       >
         {notice?.text}
       </p>
-      {renewed && <RenewalToast onDismiss={closeToast} />}
+      <RenewalNotice />
     </div>
   );
 }

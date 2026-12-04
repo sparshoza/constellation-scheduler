@@ -237,6 +237,41 @@ describe("DryRunForm pick on map", () => {
   });
 });
 
+describe("DryRunForm focus and live regions", () => {
+  it("moves focus to the first invalid field when a check is refused", () => {
+    stubGraphql({ Orders: { orders }, CanWeTake: answer({}) });
+    renderWithClient(<DryRunForm />);
+    type("Latitude", "95");
+    type("Longitude", "-200");
+    submit();
+    expect(field("Latitude")).toHaveFocus();
+  });
+
+  it("moves focus to the field a server validation error names", async () => {
+    const mock = stubGraphql({ Orders: { orders } });
+    mock.mockImplementation(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      const body = String(init?.body);
+      if (body.includes("CanWeTake")) {
+        return new Response(
+          JSON.stringify({ data: null, errors: [{ message: "Window must end within the horizon.", extensions: { code: "VALIDATION", field: "windowEnd" } }] }),
+          { headers: { "Content-Type": "application/json", "X-Sandbox-Id": "sb-1" } },
+        );
+      }
+      return new Response(JSON.stringify({ data: { orders } }), { headers: { "Content-Type": "application/json", "X-Sandbox-Id": "sb-1" } });
+    });
+    renderWithClient(<DryRunForm />);
+    fillGood();
+    submit();
+    await waitFor(() => expect(field("Window end (UTC)")).toHaveFocus());
+  });
+
+  it("keeps the result region on the page, empty, before any answer", () => {
+    stubGraphql({ Orders: { orders } });
+    renderWithClient(<DryRunForm />);
+    expect(screen.getByRole("status", { name: "Check result" })).toBeEmptyDOMElement();
+  });
+});
+
 describe("DryRunForm progress", () => {
   it("announces the check while it runs, then the answer", async () => {
     let release: () => void = () => {};

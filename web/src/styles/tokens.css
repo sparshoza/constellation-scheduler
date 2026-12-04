@@ -79,12 +79,6 @@
   /* Selection: ink, the one cue shared by the table row, timeline bar and map target */
   --selected-ring: 2px;
 
-  /*
-   * Ground track: 40% ink, about 2.6:1 on --map-land and --surface. Kept light on purpose: 72 hours
-   * is some 45 passes, and at 3:1 they bury the targets. The map caption states the track in words.
-   */
-  --track-opacity: 0.4;
-
   /* Motion: transform and opacity only */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --duration-press: 120ms;

@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { beforeEach } from "vitest";
 import { resetClientStateForTests } from "@/api/client";
 import { resetSandboxStateForTests } from "@/api/sandbox";
+import { resetFirstRunForTests } from "@/features/summary/firstRun";
 import { resetPickForTests } from "@/state/pick";
 import { resetSelectionForTests } from "@/state/selection";
 
@@ -12,4 +13,5 @@ beforeEach(() => {
   resetClientStateForTests();
   resetSelectionForTests();
   resetPickForTests();
+  resetFirstRunForTests();
 });
